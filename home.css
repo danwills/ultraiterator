@@ -99,6 +99,8 @@ body:not(.gems) .bullet { border-radius: 50%; background: radial-gradient(circle
 .editions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; margin: 1.2rem 0; }
 .edition { background: var(--bg2); border-radius: 22px 18px 26px 16px; padding: 1.1rem 1.2rem 1rem; }
 .edition h3 { margin-top: .5rem; }
+.faq h3 { margin-top: 1.3rem; }
+.faq p { margin: .3rem 0 0; }
 .badge { display: block; width: 40px; height: 40px; }
 body:not(.gems) .badge { border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff8, #9a8a7a 40%, #302820); }
 

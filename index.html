@@ -6,14 +6,14 @@
 <title>UltraIterator</title>
 <meta name="description" content="An Android slideshow of Ultra Fractal artwork by Dan Wills: it moves to music, dives into each picture's zooms, and can keep drawing the fractals live past their renders.">
 <meta property="og:title" content="UltraIterator">
-<meta property="og:description" content="Fractal artwork by Dan Wills, in an audio-responsive journey. An Android app in testing, iPhone soon.">
+<meta property="og:description" content="Fractal artwork by Dan Wills, in an audio-responsive journey. An Android app in testing.">
 <meta property="og:image" content="https://danwills.github.io/ultraiterator/live/053cc2345be0.webp">
 <meta name="theme-color" content="#0d0b10">
 <link rel="icon" href="live/053cc2345be0.webp">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:ital,wght@0,300..700;1,300..700&display=swap">
-<link rel="stylesheet" href="home.css?v=2b081e7b">
+<link rel="stylesheet" href="home.css?v=ec575793">
 </head>
 <body>
 
@@ -22,7 +22,7 @@
   <canvas id="live" aria-label="A fractal drawn live by your browser"></canvas>
   <div class="hero-text">
     <h1><span class="ultra">Ultra</span>Iterator</h1>
-    <p class="stage-row"><span class="gem pebble-link small stage" data-gem="pebble" data-look="sky" data-seed="4.2" data-moss="2.2" data-rocky="1">Android app · in testing</span> <span class="soon">iPhone soon</span></p>
+    <p class="stage-row"><span class="gem pebble-link small stage" data-gem="pebble" data-look="sky" data-seed="4.2" data-moss="2.2" data-rocky="1">Android app · in testing</span> <span class="soon">iPhone if there&rsquo;s interest</span></p>
     <p class="tagline">Fractal artwork by Dan Wills, in an audio-responsive journey.</p>
     <p class="live-note">Your browser should be drawing the fractal background image live from the fractal's Ultra Fractal parameters, with no pictures downloaded. Drag to look around; pinch, or Ctrl and scroll, to zoom.<br><span id="live-name"></span></p>
   </div>
@@ -92,6 +92,24 @@
     <a class="gem pebble-link small dark" data-gem="pebble" data-look="lapis" data-seed="8.3" href="intent://open#Intent;scheme=ultraiterator;S.browser_fallback_url=https%3A%2F%2Fdanwills.github.io%2Fultraiterator%2F%23get;end">Open UltraIterator</a></p>
   <p class="email-line">Or write to <span class="email" id="email">gdanzo@gmail.com</span>
     <button class="gem pebble-link small" data-gem="pebble" data-look="sandstone" data-seed="3.9" id="copy-email" type="button">Copy</button></p>
+</section>
+
+<section class="faq">
+  <h2>Questions</h2>
+  <h3>Which phones?</h3>
+  <p>Android 11 or newer. I'll build for iPhone if there's enough interest.</p>
+  <h3>Does it need the internet?</h3>
+  <p>The fractals download as you watch, and the app keeps up to 4 GB of them, so ones you've already seen play offline.</p>
+  <h3>Does it record me?</h3>
+  <p>No. So the fractals can move to sound, it can listen to the microphone or to what your phone is playing. The sound is turned into a few loudness numbers on the phone, and it's never recorded or sent anywhere. There are no accounts, ads or tracking. See the <a href="privacy/">privacy policy</a>.</p>
+  <h3>What's the difference between the two editions?</h3>
+  <p>The Demo has a hand-picked tenth of the library. The full app has all of it, plus deep zooms into the 16k renders, your own music folder, and every feature.</p>
+</section>
+
+<section class="about">
+  <h2>About</h2>
+  <p>I've been exploring computer graphics since the early 90s, with a particularly deep focus on 2D fractals in Ultra Fractal. There's a particular flavour of fractal that fills the frame with detail everywhere, and most of my fractal work explores that hyper-detailed niche. Realtime graphics has long been a goal too (the demoscene makes my favourite kind of modern art), and UltraIterator brings these two worlds together in a super fun way.</p>
+  <p>By day I work in visual effects at Rising Sun Pictures, part of Pitch Black Group. I've helped deliver effects shots for many feature films, and now I develop and maintain the pipeline tools that teams of artists use to make effects for major films. I also teach Houdini in RSP's education programme, in partnership with Adelaide University.</p>
 </section>
 
 <section class="links-section">
