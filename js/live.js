@@ -19,6 +19,8 @@ uniform vec2 uJitter;      // this frame's sub-pixel offset
 uniform vec2 uRot;         // the view's turn, (cos, sin)
 uniform int uLake;         // 1: alpha is how much isn't lake (the steering's looks), else 1
 uniform float uIterCap;    // each layer's iterations x this (1: as UF has them; the iterations pearl)
+uniform vec4 uFovea;       // the refinement's samples, most in the middle: (centre px, radius px, least share); radius 0: every pixel
+uniform float uFovSeq;     // this pass's step along each tile's own sequence
 out vec4 frag;
 float gInside, gLayers;    // layers inside, of those run, for this sample (counted in at each layer's inside branch)
 vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x * p.y); }   // p turned by r = (cos, sin)
@@ -26,6 +28,15 @@ vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x
   // As the app's LIVE_GEN_MAIN, but `o` from the view rather than a tile.
   const MAIN = `
 void main() {
+    // A refinement pass samples each 8 px tile with a chance that falls off from the middle (a
+    // Gaussian, uFovea.z px, never under uFovea.w): each tile steps along its own golden-ratio
+    // sequence, so it's sampled in that share of passes, evenly spread. Whole tiles, so the GPU
+    // really skips them (pixels skipped one by one still cost their neighbours' time).
+    if (uFovea.z > 0.0) {
+        vec2 t = floor(gl_FragCoord.xy / 8.0), d = (t + 0.5) * 8.0 - uFovea.xy;
+        float p = max(uFovea.w, exp(-0.5 * dot(d, d) / (uFovea.z * uFovea.z)));
+        if (fract(fract(sin(dot(t, vec2(12.9898, 78.233))) * 43758.5453) + uFovSeq) >= p) discard;
+    }
     vec3 sum = vec3(0.0);
     float px = uView.z / uRes.y, lake = 0.0;
     for (int j = 0; j < uAA; j++) for (int i = 0; i < uAA; i++) {
@@ -126,7 +137,9 @@ precision highp float;
 uniform sampler2D uTex;    // the moving view's blend, at its own size
 uniform sampler2D uAcc;    // the refinement: colour sums, and their count in alpha
 uniform float uFade, uRefMix;
-uniform float uSeed;       // the moving view's picture counts as this many samples in the refinement
+uniform float uSeed;       // the moving view's picture counts as this many samples in the refinement...
+uniform float uSeedGo;     // ...shrinking by e each this many of the pixel's own samples (the middle's get more)
+uniform float uSharp;      // the refined picture's sharpening, at full strength once a pixel has a couple of dozen samples
 uniform vec2 uRes, uAccRes;
 uniform vec2 uHistRes;      // the blend's size (it reaches a little past the screen all round)
 uniform vec3 uView, uRefView, uHistView;
@@ -162,6 +175,22 @@ vec4 accAt(vec2 pf) {
     return mix(mix(texelFetch(uAcc, i0, 0), texelFetch(uAcc, ivec2(i1.x, i0.y), 0), t.x),
                mix(texelFetch(uAcc, ivec2(i0.x, i1.y), 0), texelFetch(uAcc, i1, 0), t.x), t.y);
 }
+// The refinement's average at pf, sharpened: the samples' Gaussian spread (and a turned read's
+// bilinear) soften it, so it's pushed away from its four neighbours' average a little (an unsharp
+// mask, the same lift as a Catmull-Rom-like pixel filter), eased in with the pixel's own samples
+// as its noise settles, so the first few aren't made grainier.
+vec3 refinedAt(vec2 pf, vec4 a) {
+    vec3 r = a.rgb / a.a;
+    float k = uSharp * smoothstep(2.0, 24.0, a.a);
+    if (k <= 0.0) return r;
+    vec3 nb = vec3(0.0); float nn = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec2 d = i == 0 ? vec2(1.0, 0.0) : i == 1 ? vec2(-1.0, 0.0) : i == 2 ? vec2(0.0, 1.0) : vec2(0.0, -1.0);
+        vec4 b = accAt(clamp(pf + d, vec2(0.5), uAccRes - 0.5));
+        if (b.a > 0.0) { nb += b.rgb / b.a; nn += 1.0; }
+    }
+    return nn > 0.0 ? clamp(r + k * (r - nb / nn), 0.0, 1.0) : r;
+}
 void main() {
     vec2 f = gl_FragCoord.xy;
     vec2 o = uView.xy + uiTurn(uRot, (f - 0.5 * uRes) * (uView.z / uRes.y));
@@ -178,8 +207,11 @@ void main() {
         if (all(greaterThanEqual(pf, vec2(0.0))) && all(lessThan(pf, uAccRes))) {
             vec4 a = accAt(pf);
             // From the first sample on: the moving view's picture, worth uSeed samples, and the
-            // refinement's, so it improves at once and smoothly takes over.
-            c = off && a.a > 0.0 ? a.rgb / a.a : mix(c, (c * uSeed + a.rgb) / (uSeed + a.a), uRefMix);
+            // refinement's, so it improves at once and smoothly takes over, pixel by pixel (the
+            // middle's sooner: it has more samples).
+            float seed = uSeed * exp(-a.a / uSeedGo);
+            vec3 r = a.a > 0.0 ? refinedAt(pf, a) : vec3(0.0);
+            c = off && a.a > 0.0 ? r : mix(c, (c * seed + r * a.a) / (seed + a.a), uRefMix);
         }
     }
     // A slight vignette: corners down to ~70%, the middle untouched.
@@ -194,17 +226,21 @@ void main() {
   // the blurrier moving view), and what the moving view carries on from after a rest.
   const BAKE_FS = `#version 300 es
 precision highp float;
-uniform sampler2D uAcc;
+uniform sampler2D uAcc, uHist;   // the refinement, and the blend it goes into (its other buffer)
 uniform vec2 uRes, uAccRes;
-uniform vec3 uView, uRefView;
-uniform vec2 uRot, uRefRot;
+uniform vec3 uView, uRefView, uHistView;
+uniform vec2 uRot, uRefRot, uHistRot;
+uniform float uSeed, uSeedGo;    // as SHOW_FS's: where it has few samples (the edges), mostly the blend
 out vec4 frag;
 vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x * p.y); }   // p turned by r = (cos, sin)
 void main() {
     vec2 o = uView.xy + uiTurn(uRot, (gl_FragCoord.xy - 0.5 * uRes) * (uView.z / uRes.y));
     vec2 pf = uiTurn(uRefRot * vec2(1.0, -1.0), o - uRefView.xy) * (uAccRes.y / uRefView.z) + 0.5 * uAccRes;
     vec4 a = texelFetch(uAcc, clamp(ivec2(pf), ivec2(0), ivec2(uAccRes) - 1), 0);
-    frag = vec4(a.a > 0.0 ? a.rgb / a.a : vec3(0.0), 1.0);
+    vec2 hq = uiTurn(uHistRot * vec2(1.0, -1.0), o - uHistView.xy) / uHistView.z;
+    vec3 h = texture(uHist, vec2(hq.x * uRes.y / uRes.x, hq.y) + 0.5).rgb;
+    float s = uSeed * exp(-a.a / uSeedGo);
+    frag = vec4((h * s + a.rgb) / (s + a.a), 1.0);
 }`;
 
   // Its randomness is seeded from the world's clock (UTC), so every copy of the page open at once
@@ -249,6 +285,7 @@ void main() {
   // seldom came under REST_STILL (busy fractals keep changing a little), so rests ran to their
   // caps; then REST_AFTER s more, turning, and on.
   const REST_MIN = 4, REST_MAX = 20, REST_AFTER = 3, REST_STILL = 1, REST_TURN_FOR = 9, REST_SAMPLES = 16;   // (REST_TURN_FOR 9 since it turns faster in a rest)
+  const REST_SAMPLES_MID = 64;   // ...the middle's, with the samples mostly there (FOVEA): passes are ~1/4 the cost
   // No rest till it's moved REST_MOVE_FIRST s since a start or a touch (Dan: after looking around
   // by hand it went straight into a rest: the time since the last rest had kept counting).
   const REST_MOVE_FIRST = 4;
@@ -327,6 +364,20 @@ void main() {
   const REF_SEED_GO = 8;       // ...shrinking by e each this many samples (Dan: at a steady 6 its lumpy low-res
                                // still showed through the refined one: 17% at 30 samples; now 5% at 16, 1% at 24)
   const REF_IN = 1.5;          // seconds the refinement takes to fade in
+  // Most of its samples in the middle, where you're looking as it says it's sharpening (Dan: "hell
+  // sharp there quickly"): a pass samples tiles with a chance that's 1 at the middle, falling as a
+  // Gaussian of FOV_R heights, and FOV_MIN at least, so the edges get there too; it widens as
+  // the samples mount (FOV_GROW), so a long rest ends up even. A pass then costs about a
+  // quarter of a whole one. ?fovea=0: every pixel each pass, to compare.
+  const FOVEA = new URLSearchParams(location.search).get('fovea') !== '0';
+  const FOV_R = 0.2, FOV_MIN = 0.05, FOV_GROW = 32;
+  // A heavy fractal's first pass too slow (capRefine): narrower, down to FOV_K_MIN, before it
+  // ever refines at a lower resolution (which swapped to a softer canvas mid-rest: Dan, "when it
+  // says sharpening the image gets less sharp").
+  const FOV_K_MIN = 0.3;
+  let fovK = 1;
+  // The refined picture's sharpening (SHOW_FS's refinedAt); ?sharp=0 for none.
+  const SHARP = new URLSearchParams(location.search).has('sharp') ? +new URLSearchParams(location.search).get('sharp') : 0.4;
   let refStartT = 0;
   const REF_OUT = 0.5;         // seconds to fade back out once the view moves
   // Without float blending: a plain running average in the moving view's blend instead, this long.
@@ -459,9 +510,9 @@ void main() {
   }
   function uniforms(p, names) { const u = {}; for (const n of names) u[n] = gl.getUniformLocation(p, n); return u; }
   const resolve = link(RESOLVE_FS).p, show = link(SHOW_FS).p, bake = link(BAKE_FS).p;
-  const BU = uniforms(bake, ['uAcc', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot']);
+  const BU = uniforms(bake, ['uAcc', 'uHist', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSeed', 'uSeedGo']);
   const RU = uniforms(resolve, ['uCur', 'uHist', 'uRes', 'uCurRes', 'uCurH', 'uJitter', 'uView', 'uPrev', 'uKeep', 'uClip', 'uRot', 'uPrevRot']);
-  const SU = uniforms(show, ['uTex', 'uAcc', 'uFade', 'uRefMix', 'uSeed', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSmooth', 'uHistRes']);
+  const SU = uniforms(show, ['uTex', 'uAcc', 'uFade', 'uRefMix', 'uSeed', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSmooth', 'uHistRes', 'uSeedGo', 'uSharp']);
 
   // Its gradients: the PNG's top half, UF's rows (the bottom half is the same in linear light).
   async function gradient(id) {
@@ -536,7 +587,7 @@ void main() {
         if (SLOW) await new Promise(r => setTimeout(r, SLOW));   // (?slow=ms: a slow compile, to test the wait)
         const [prog, tex] = await Promise.all([program(HEAD + common + src + MAIN), gradient(pick.id)]);
         warm(prog);
-        return { pick, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap']) };
+        return { pick, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq']) };
       })());
     }
     return loaded.get(pick.id);
@@ -603,7 +654,7 @@ void main() {
     starting = false;
     clearTimeout(waitT);
     if (queued !== null) { const q = queued; queued = null; begin(q); return; }
-    cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; proved = false; cheapNext = false;
+    cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; proved = false; cheapNext = false;
     if (PIN_STEP === null) { step = startStep(pick); ceiling = 99; frameTimes = []; }
     showName(pick);
     // The whole 2k to start with, then in until fp32 runs out (its depth past the 2k).
@@ -633,9 +684,10 @@ void main() {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
-  function drawFractal(w, h, v, aa, jx, jy, lake) {
+  function drawFractal(w, h, v, aa, jx, jy, lake, fov) {
     const u = cur.uni;
     gl.useProgram(cur.prog);
+    gl.uniform4f(u.uFovea, ...(fov ? fov.c : [0, 0, 0, 0])); gl.uniform1f(u.uFovSeq, fov ? fov.seq : 0);
     gl.uniform1i(u.uLake, lake ? 1 : 0);
     gl.uniform1f(u.uIterCap, iterCap);
     gl.activeTexture(gl.TEXTURE0);
@@ -753,6 +805,7 @@ void main() {
     gl.useProgram(cur.prog);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cur.tex);
     gl.uniform1i(u.uGrad, 0); gl.uniform1i(u.uAA, 1); gl.uniform1i(u.uLake, 1); gl.uniform1f(u.uIterCap, iterCap);
+    gl.uniform4f(u.uFovea, 0, 0, 0, 0);
     gl.uniform2f(u.uRes, D, D); gl.uniform2f(u.uJitter, 0, 0); gl.uniform2f(u.uRot, ca, sa);
     gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     spots.forEach((p, i) => LOOK_DEEP.forEach((k, j) => {
@@ -1036,6 +1089,14 @@ void main() {
     if (!refining || refN > 0 || band === 0 || now - refStartT < 1) return;
     const pass = (now - refStartT) * bands / band;   // (bands can double mid-pass; band with it)
     if (pass < REF_PASS_S * 1.5) return;
+    // Narrower instead, never a lower resolution (the same canvas, no swap to a softer one): at
+    // the narrowest a pass is ~1/20 of a whole one, so the middle still gets its samples, and the
+    // edges stay the moving view's steady, soft picture (Dan: "who cares about the edges as long
+    // as it's not sparkling").
+    if (FOVEA) {
+      if (fovK > FOV_K_MIN) { fovK = Math.max(FOV_K_MIN, fovK * Math.sqrt(REF_PASS_S / pass)); stopRefine(); startRefine(); }
+      return;
+    }
     const s = refScaleNow(), to = Math.max(steps()[step][0], s * Math.sqrt(REF_PASS_S / pass));
     if (to > s * 0.95) return;
     refCap = to;
@@ -1068,6 +1129,8 @@ void main() {
     // A step up that didn't hold: don't try again for a while (longer each time).
     if (refWentUp) { refUpAt = now + refUpWait; refUpWait *= 2; }
     refWentUp = false;
+    // (Narrower first, from the next pass on: no swap to a softer canvas.)
+    if (FOVEA && fovK > FOV_K_MIN) { fovK = Math.max(FOV_K_MIN, fovK * 0.7); return false; }
     return rescale(Math.max(steps()[step][0], s * REF_SCALE_STEP));
   }
   function rescale(to) {
@@ -1093,16 +1156,20 @@ void main() {
     return true;
   }
   function bakeRefined() {
-    const t = hist[histAt];
+    const src = hist[histAt], t = hist[1 - histAt], hv = prevView || view;
     if (!covers(view, view.h * histOver * t.w / t.h / 2, view.h * histOver / 2, refView, refView.h, acc.w / acc.h)) edgeMiss.bake++;
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
     gl.useProgram(bake);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, acc.tex);
-    gl.uniform1i(BU.uAcc, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, src.tex);
+    gl.uniform1i(BU.uAcc, 0); gl.uniform1i(BU.uHist, 1);
+    gl.uniform3f(BU.uHistView, hv.x, hv.y, hv.h * histOver); gl.uniform2f(BU.uHistRot, Math.cos(hv.a), Math.sin(hv.a));
+    gl.uniform1f(BU.uSeed, REF_SEED); gl.uniform1f(BU.uSeedGo, REF_SEED_GO);
     gl.uniform2f(BU.uRes, t.w, t.h); gl.uniform2f(BU.uAccRes, acc.w, acc.h);
     gl.uniform3f(BU.uView, view.x, view.y, view.h * histOver); gl.uniform3f(BU.uRefView, refView.x, refView.y, refView.h);
     gl.uniform2f(BU.uRot, Math.cos(view.a), Math.sin(view.a)); gl.uniform2f(BU.uRefRot, Math.cos(refView.a), Math.sin(refView.a));
     quadDraw(t.w, t.h);
+    histAt = 1 - histAt;
     prevView = { ...view };   // (the buffer's view now)
   }
 
@@ -1210,6 +1277,13 @@ void main() {
     if (timer && spent > budget) refRest = now + spent / 1000 / refDuty - frameInt;
     return done;
   }
+  // Pass n's tiles: the middle every pass, the rest less often (FOVEA); null once it covers it all.
+  function fovea(n) {
+    if (!FOVEA) return null;
+    const r = FOV_R * fovK * acc.h * Math.sqrt(1 + n / FOV_GROW), least = FOV_MIN * fovK;
+    if (r > Math.hypot(acc.w, acc.h)) return null;
+    return { c: [acc.w / 2, acc.h / 2, r, least], seq: (n * 0.6180339887) % 1 };
+  }
   function sendBand(budget) {
     const n = refN + 1;
     const rad = REF_SIGMA * Math.sqrt(-2 * Math.log(halton(n, 2))), th = 2 * Math.PI * halton(n, 3);
@@ -1218,7 +1292,7 @@ void main() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, acc.fb);
     gl.enable(gl.SCISSOR_TEST); gl.scissor(0, y0, acc.w, y1 - y0);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
-    drawFractal(acc.w, acc.h, refView, 1, rad * Math.cos(th), rad * Math.sin(th));
+    drawFractal(acc.w, acc.h, refView, 1, rad * Math.cos(th), rad * Math.sin(th), false, fovea(n));
     gl.disable(gl.BLEND); gl.disable(gl.SCISSOR_TEST);
     if (!timer) { refSync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); refSubmit = performance.now() / 1000; }
     if (++band < bands) return;
@@ -1259,7 +1333,8 @@ void main() {
     gl.uniform1i(SU.uTex, 0); gl.uniform1i(SU.uAcc, 1);
     gl.uniform1f(SU.uFade, fade * fade * (3 - 2 * fade));
     gl.uniform1f(SU.uRefMix, acc ? refMix * refMix * (3 - 2 * refMix) : 0);
-    gl.uniform1f(SU.uSeed, REF_SEED * Math.exp(-refN / REF_SEED_GO));   // (refN kept while it fades back out)
+    gl.uniform1f(SU.uSeed, REF_SEED); gl.uniform1f(SU.uSeedGo, REF_SEED_GO);   // (by each pixel's own samples, kept while it fades back out)
+    gl.uniform1f(SU.uSharp, SHARP);
     gl.uniform2f(SU.uRes, w, h);
     gl.uniform2f(SU.uAccRes, acc ? acc.w : 1, acc ? acc.h : 1);
     gl.uniform3f(SU.uView, view.x, view.y, view.h);
@@ -1473,7 +1548,7 @@ void main() {
   function watchSettle(now) {
     let done = refN >= REF_MAX || refTurns && Math.abs(view.a - refView.a) > refAngGo;
     if (done) restWhy = refN >= REF_MAX ? 'max samples' : 'turned ' + Math.abs(view.a - refView.a).toFixed(3) + ' of ' + refAngGo.toFixed(3);
-    if (!done && refN >= (endRest ? END_MIN_N : REST_SAMPLES)) { done = true; restWhy = refN + ' samples'; }
+    if (!done && refN >= (endRest ? END_MIN_N : FOVEA ? REST_SAMPLES_MID : REST_SAMPLES)) { done = true; restWhy = refN + ' samples'; }
     if (!done && settleReads >= 2 && (!endRest || refN >= END_MIN_N)) { done = true; restWhy = 'settled ' + restRate.toFixed(2); }
     if (endRest ? now - restAt > END_HARD || (refFirstAt && now - refFirstAt > END_MAX) : now - restAt > REST_MAX) { done = true; restWhy = 'max time'; }
     if (!done) return;
@@ -1617,7 +1692,7 @@ void main() {
       return iterCap;
     },
     togglePause() { paused = !paused; if (paused) loadNext(); restHolding = false; restWaiting = false; endRest = false; if (ended) { ended = false; leaving = false; fadeDir = 1; } if (!paused) { steerT = 0; easeFor = 1.2; holdUntil = -1e9; settleAt = null; movedT = 0; } return paused; },
-    state: () => ({ iterCap, heavyCost, gpuRate, fitting: order.filter(fits).length, of: order.length, endRest, ended, restWhy, restRate, rest: restHolding ? (restWaiting ? 'settling' : 'ending') : '', restFor: restHolding ? +(performance.now() / 1000 - restAt).toFixed(1) : 0, fade, leaving, step, scale: steps()[step][0], still, refining, refN, refMix, bands, bandMs, frameInt, refDuty, refScale: refScaleNow(), acc: acc && acc.w + "x" + acc.h, frames, h: view.h, a: view.a, x: view.x, y: view.y, looking, minH, refAng, refAngGo, refCap, refA: refView ? refView.a : null, picRho, edgeMiss: { ...edgeMiss }, moonFresh, rateKnown }),
+    state: () => ({ iterCap, heavyCost, gpuRate, fitting: order.filter(fits).length, of: order.length, endRest, ended, restWhy, restRate, rest: restHolding ? (restWaiting ? 'settling' : 'ending') : '', restFor: restHolding ? +(performance.now() / 1000 - restAt).toFixed(1) : 0, fade, leaving, step, scale: steps()[step][0], still, refining, refN, refMix, bands, bandMs, frameInt, refDuty, refScale: refScaleNow(), acc: acc && acc.w + "x" + acc.h, frames, h: view.h, a: view.a, x: view.x, y: view.y, looking, minH, refAng, refAngGo, refCap, fovK, canvas: canvas.width + "x" + canvas.height, refA: refView ? refView.a : null, picRho, edgeMiss: { ...edgeMiss }, moonFresh, rateKnown }),
   };
 
   // The GPU lost (a draw that ran too long gets the GPU reset, Chrome showing a white canvas with a
