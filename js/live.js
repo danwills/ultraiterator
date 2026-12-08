@@ -22,8 +22,8 @@ uniform float uIterCap;    // each layer's iterations x this (1: as UF has them;
 uniform vec4 uFovea;       // the refinement's samples, most in the middle: (centre px, radius px, least share); radius 0: every pixel
 uniform float uFovSeq;     // this pass's step along each tile's own sequence
 // The sample pyramid (PYR): drawing into one of its levels, a texture fixed on the plane. Its
-// tiles are sampled with a chance that's highest in the screen's middle; none off the screen, or
-// inside the next finer level (uPyrIn), which has them there.
+// tiles are sampled with a chance that's highest in the screen's middle; none off the screen, and
+// fewer inside the next finer level (uPyrIn), which has them there.
 uniform vec4 uPyrScr;      // the screen's view: middle (x, y), height, and its aspect (0: not a level)
 uniform vec2 uPyrScrRot;
 uniform vec4 uPyrIn;       // the finer level: middle (x, y), half its width and height (0: none)
@@ -54,8 +54,9 @@ void main() {
         vec2 s = uiTurn(uPyrScrRot * vec2(1.0, -1.0), P - uPyrScr.xy) / uPyrScr.z;   // in screen heights from its middle
         float m = uPyrTile * uView.z / uRes.y / uPyrScr.z;   // a tile, in screen heights
         if (abs(s.x) > 0.5 * uPyrScr.w + m || abs(s.y) > 0.5 + m) discard;
-        if (uPyrIn.z > 0.0) { vec2 q = uiTurn(uPyrInRot * vec2(1.0, -1.0), P - uPyrIn.xy); if (abs(q.x) < uPyrIn.z && abs(q.y) < uPyrIn.w) discard; }
         float p = uPyrD.x * (uPyrD.z + exp(-0.5 * dot(s, s) / (uPyrD.y * uPyrD.y))) * uPyrD.w;
+        // (Under the finer level, still a few: zooming out, a finer level goes and this shows there.)
+        if (uPyrIn.z > 0.0) { vec2 q = uiTurn(uPyrInRot * vec2(1.0, -1.0), P - uPyrIn.xy); if (abs(q.x) < uPyrIn.z && abs(q.y) < uPyrIn.w) p *= 0.15; }
         float h = uiHash(t);
         if (fract(h + uFovSeq) >= p) discard;
         // Each tile's own turn of the pass's sub-texel spot, so the passes a tile gets don't line
@@ -532,6 +533,10 @@ void main() {
   const PYR_OVER = 1.25, PYR_LEVELS = 4, PYR_R = 0.2, PYR_FLOOR = 0.05, PYR_PASSES = 4096;
   // Zooming out (exploring a picked one), new picture comes in at the edges: they get more then.
   const PYR_FLOOR_OUT = 0.25;
+  // The coarsest level is the base: sampled all over the screen every frame, so there's never a
+  // pixel with nothing (zooming out, there had been black holes and specks: Dan). Its texels are
+  // as coarse as makes it about PYR_BASE_SHARE of the frame's samples (2-16 screen pixels).
+  const PYR_BASE_SHARE = 0.3;
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
   let common = '';
@@ -1506,21 +1511,30 @@ void main() {
       for (let y = -0.5 + 1 / 36; y < 0.5; y += 1 / 18) for (let x = -asp / 2 + asp / 64; x < asp / 2; x += asp / 32, k++) m += Math.exp(-0.5 * (x * x + y * y) / (PYR_R * PYR_R));
       pyrGauss = m / k;
     }
-    if (!levels.length) levels.push(pyrNew(2));
-    // Finer ones that have lost the middle (moved away from), or are too fine (zoomed out): gone.
+    const [sc, aa] = steps()[step], qBase = Math.min(16, Math.max(2, Math.sqrt(1 / (PYR_BASE_SHARE * sc * sc * aa * aa))));
+    if (!levels.length) levels.push(pyrNew(qBase));
+    // Finer ones that have lost the middle (moved away from), or are tiny on the screen (zoomed out): gone.
     levels = levels.filter((l, i) => {
-      const keep = i === levels.length - 1 || (pyrHasMiddle(l) && pyrQ(l) >= 0.25);
+      const keep = i === levels.length - 1 || (pyrHasMiddle(l) && pyrQ(l) >= 0.125);
       if (!keep) pyrFree(l);
       return keep;
     });
     // A finer one, once the finest's texels are past a screen pixel.
     if (pyrQ(levels[0]) > 1) levels.unshift(pyrNew(0.5));
-    // The coarsest must cover the screen: if not, another as coarse (or a screen pixel's 2) about here.
+    // The base must cover the screen, and not be too fine to sample all of each frame: if not,
+    // a new one about here. (Zooming in, the old one goes once the next will do as the base.)
     const last = levels[levels.length - 1];
-    if (!pyrCovers(last)) levels.push(pyrNew(Math.max(2, pyrQ(last))));
-    // ...and the coarsest goes once the next covers the screen and it's very coarse, or there are too many.
-    while (levels.length > 2 && pyrCovers(levels[levels.length - 2]) && (pyrQ(levels[levels.length - 1]) > 4 || levels.length > PYR_LEVELS)) pyrFree(levels.pop());
-    while (levels.length > PYR_LEVELS + 1) pyrFree(levels.pop());
+    if (!pyrCovers(last) || pyrQ(last) < qBase / 1.5) levels.push(pyrNew(qBase * 1.4));
+    // Zooming in, the base grows coarser: past twice what it should be, a new one goes in above it
+    // (it was left to grow to 100+ pixel texels, all the edges had zooming out again).
+    else if (pyrQ(last) > qBase * 2 && !(levels.length > 1 && pyrQ(levels[levels.length - 2]) >= qBase / 1.5)) levels.splice(levels.length - 1, 0, pyrNew(qBase * 1.4));
+    // (The old base goes once the next will do and has a couple of passes: never a frame with an empty one.)
+    while (levels.length > 2 && pyrCovers(levels[levels.length - 2]) && pyrQ(levels[levels.length - 2]) >= qBase / 1.5 && levels[levels.length - 2].n >= 2) pyrFree(levels.pop());
+    // At most PYR_LEVELS (what the screen shows): zooming out, the finest goes (it's the smallest
+    // on the screen); otherwise the one above the base (the base and the finest are kept).
+    // (Not a new base waiting to take over: the one above it then.)
+    while (levels.length > PYR_LEVELS) pyrFree(pyrQ(levels[0]) < 0.5 ? levels.shift()
+      : levels.splice(levels.length - (pyrQ(levels[levels.length - 2]) >= qBase / 1.5 ? 3 : 2), 1)[0]);
   }
   // This frame's samples into each level. False when there's nothing more to add (still, and full).
   function pyrRender() {
@@ -1541,9 +1555,7 @@ void main() {
       if (inner) gl.uniform4f(u.uPyrIn, inner.x, inner.y, inner.px * inner.t.w * 0.42, inner.px * inner.t.h * 0.42);
       else gl.uniform4f(u.uPyrIn, 0, 0, 0, 0);
       gl.uniform2f(u.uPyrInRot, inner ? Math.cos(inner.a) : 1, inner ? Math.sin(inner.a) : 0);
-      // (A new coarsest level's first passes everywhere it's needed: zooming out, the screen's edge
-      // would otherwise wait on its sparse samples.)
-      gl.uniform4f(u.uPyrD, l.n <= 2 && i === levels.length - 1 ? 1e3 : k, PYR_R, floor, q * q);
+      gl.uniform4f(u.uPyrD, i === levels.length - 1 ? 1e3 : k, PYR_R, floor, q * q);   // (the base: everywhere)
       gl.uniform1f(u.uPyrTile, Math.min(16, Math.max(1, Math.round(8 / q))));
       });
     });
@@ -1995,6 +2007,7 @@ void main() {
     const want = (wanted || new URLSearchParams(location.search).get('pick') || '').toLowerCase();
     const first = want ? order.findIndex(p => p.id.startsWith(want) || p.name.toLowerCase().startsWith(want)) : -1;
     if (first > 0) order.unshift(...order.splice(first, 1));
+    if (first >= 0 && wanted) chosen = true;   // (a #live- link is a pick too: it stays and explores)
     showName(order[0]);
     await begin(0);
     requestAnimationFrame(frame);
