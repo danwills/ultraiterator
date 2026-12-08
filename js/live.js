@@ -29,6 +29,7 @@ uniform vec2 uPyrScrRot;
 uniform vec4 uPyrIn;       // the finer level: middle (x, y), half its width and height (0: none)
 uniform vec2 uPyrInRot;
 uniform vec4 uPyrD;        // samples a screen pixel: x (floor + Gaussian of y screen heights); w, this level's texels a screen pixel
+uniform float uPyrTile;    // a tile's side, texels (about 8 screen pixels whatever the level: coarse ones' 8-texel tiles were 16-32 px blocks filling in)
 float uiHash(vec2 t) { return fract(sin(dot(t, vec2(12.9898, 78.233))) * 43758.5453); }
 out vec4 frag;
 float gInside, gLayers;    // layers inside, of those run, for this sample (counted in at each layer's inside branch)
@@ -48,10 +49,10 @@ void main() {
     }
     vec2 jit = uJitter;
     if (uPyrScr.w > 0.0) {
-        vec2 t = floor(gl_FragCoord.xy / 8.0);
-        vec2 P = uView.xy + uiTurn(uRot, ((t + 0.5) * 8.0 - 0.5 * uRes) * (uView.z / uRes.y));
+        vec2 t = floor(gl_FragCoord.xy / uPyrTile);
+        vec2 P = uView.xy + uiTurn(uRot, ((t + 0.5) * uPyrTile - 0.5 * uRes) * (uView.z / uRes.y));
         vec2 s = uiTurn(uPyrScrRot * vec2(1.0, -1.0), P - uPyrScr.xy) / uPyrScr.z;   // in screen heights from its middle
-        float m = 8.0 * uView.z / uRes.y / uPyrScr.z;   // a tile, in screen heights
+        float m = uPyrTile * uView.z / uRes.y / uPyrScr.z;   // a tile, in screen heights
         if (abs(s.x) > 0.5 * uPyrScr.w + m || abs(s.y) > 0.5 + m) discard;
         if (uPyrIn.z > 0.0) { vec2 q = uiTurn(uPyrInRot * vec2(1.0, -1.0), P - uPyrIn.xy); if (abs(q.x) < uPyrIn.z && abs(q.y) < uPyrIn.w) discard; }
         float p = uPyrD.x * (uPyrD.z + exp(-0.5 * dot(s, s) / (uPyrD.y * uPyrD.y))) * uPyrD.w;
@@ -267,13 +268,15 @@ vec4 lev(sampler2D s, int i, vec2 o, out float n) {
     n = 0.0;
     vec2 q = uiTurn(uLRot[i] * vec2(1.0, -1.0), o - uLF[i].xy) / uLF[i].z + 0.5 * uLRes[i];
     vec2 e = min(q, uLRes[i] - q);
-    float edge = smoothstep(1.0, 8.0, min(e.x, e.y));
+    float k = uLF[i].z / (uView.z / uRes.y);   // its texel, in screen pixels
+    // (Faded over ~48 screen pixels: over 8 texels, a fine level's edge was a visible rectangle,
+    // sharp inside and soft out, as it shrank on screen zooming out.)
+    float edge = smoothstep(1.0, max(8.0, 48.0 / k), min(e.x, e.y));
     if (edge <= 0.0) return vec4(0.0);
     vec2 p = q - 0.5, t = fract(p);
     ivec2 b = ivec2(floor(p)), hi = ivec2(uLRes[i]) - 1;
     vec4 a = mix(mix(tf(s, b, hi), tf(s, b + ivec2(1, 0), hi), t.x), mix(tf(s, b + ivec2(0, 1), hi), tf(s, b + ivec2(1, 1), hi), t.x), t.y);
     if (a.a <= 0.0) return vec4(0.0);
-    float k = uLF[i].z / (uView.z / uRes.y);   // its texel, in screen pixels
     n = a.a / (k * k);
     return vec4(a.rgb / a.a, edge * n / max(1.0, k * k));
 }
@@ -527,6 +530,8 @@ void main() {
   // Gaussian, PYR_FLOOR of it at least), as many on average as the quality ladder's step has.
   const PYR = new URLSearchParams(location.search).get('pyr') !== '0' && canRefine;
   const PYR_OVER = 1.25, PYR_LEVELS = 4, PYR_R = 0.2, PYR_FLOOR = 0.05, PYR_PASSES = 4096;
+  // Zooming out (exploring a picked one), new picture comes in at the edges: they get more then.
+  const PYR_FLOOR_OUT = 0.25;
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
   let common = '';
@@ -685,7 +690,7 @@ void main() {
         const src = capSource(await (await fetch('live/' + pick.id + '.glsl')).text());
         if (SLOW) await new Promise(r => setTimeout(r, SLOW));   // (?slow=ms: a slow compile, to test the wait)
         const [prog, tex] = await Promise.all([program(HEAD + common + src + MAIN), gradient(pick.id)]);
-        return { pick, warmed: false, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq', 'uPyrScr', 'uPyrScrRot', 'uPyrIn', 'uPyrInRot', 'uPyrD']) };
+        return { pick, warmed: false, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq', 'uPyrScr', 'uPyrScrRot', 'uPyrIn', 'uPyrInRot', 'uPyrD', 'uPyrTile']) };
       })());
     }
     return loaded.get(pick.id);
@@ -760,7 +765,7 @@ void main() {
     clearTimeout(waitT);
     if (queued !== null) { const q = queued; queued = null; begin(q); return; }
     if (!next.warmed) { warm(next.prog); next.warmed = true; }   // (in the black: see warm)
-    cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; preloaded = false; explore = null; proved = false; cheapNext = false;
+    cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; preloaded = false; explore = null; visited = []; proved = false; cheapNext = false;
     if (PIN_STEP === null) { step = startStep(pick); ceiling = 99; frameTimes = []; }
     showName(pick);
     // The whole 2k to start with, then in until fp32 runs out (its depth past the 2k).
@@ -889,7 +894,12 @@ void main() {
       picks.forEach((c, i) => {
         // (Wider since Dan: "if the zoom-in location could vary a bit more": the middle and straight
         // on were favoured more, 1.2 r² and 1.15, with 0.85-1.15 at random.)
-        const score = deep[i] * (1 - 0.6 * c.r * c.r) * (1 + 0.3 * c.along) * (0.7 + 0.6 * rand());
+        let score = deep[i] * (1 - 0.6 * c.r * c.r) * (1 + 0.3 * c.along) * (0.7 + 0.6 * rand());
+        // (Exploring a picked one, on the way out and back in: somewhere it hasn't been.)
+        if (explore && explore.phase !== 'wander' && visited.length) {
+          const p = at(c), d = Math.min(...visited.map(v => Math.hypot(p.x - v.x, p.y - v.y))) / view.h;
+          score *= 0.02 + 0.98 * smooth(VISIT_AWAY[0], VISIT_AWAY[1], d);
+        }
         if (score > best) { best = score; pick = c; }
       });
       target = at(pick);
@@ -1015,8 +1025,11 @@ void main() {
   // picked it", and explore it): at the depth's end it wanders there for WANDER s, drifting to
   // detail, then eases back out OUT_OCT octaves and dives in again somewhere else, round and round,
   // till the next pearl's pressed. explore: { phase: 'wander' | 'out' | 'in', until, to, t0 }.
-  const EXPLORE_AT = 1.3, WANDER = [10, 18], OUT_OCT = [3, 8], OUT_RATE = 0.7, WANDER_DRIFT = 0.6;
-  let explore = null, exploreRate = 0;
+  const EXPLORE_AT = 1.3, WANDER = [14, 24], OUT_OCT = [3, 8], OUT_RATE = 0.7, WANDER_DRIFT = 1;   // (Dan: wander more; were 10-18 s at 0.6)
+  // Where it's wandered (plane points): diving in again, the steering keeps away from them (VISIT_AWAY).
+  let visited = [];
+  const VISIT_AWAY = [0.4, 1.5];   // screen heights: no pull at all within the first, full past the second
+  let explore = null, exploreRate = 0, pickedNext = null;   // (pickedNext: the order's index a picked one's next pearl chose)
   const costOf = pick => workOf(1, pick.aa || 1, pick);
   // (-2: picks.json's rows timed again, 2026-11-23, from this page's own shaders at their 2k on a
   // GTX 960, the median kept: the app's figures had a3e32773b725 among the cheapest, ~25x off.)
@@ -1469,7 +1482,7 @@ void main() {
   }
 
   // The sample pyramid (PYR). levels: finest first, each { t, x, y, a, px (a texel, plane units), n (passes) }.
-  let levels = [], pyrPool = [], pyrSize = null, pyrMean = 1;
+  let levels = [], pyrPool = [], pyrSize = null, pyrGauss = 1;   // (pyrGauss: the Gaussian's mean over the screen)
   const pyrPx = () => view.h / canvas.height;   // a screen pixel, plane units
   const pyrQ = l => l.px / pyrPx();             // a level's texel, in screen pixels
   function pyrFree(l) { pyrPool.push(l.t); }
@@ -1490,8 +1503,8 @@ void main() {
       pyrReset(); for (const t of pyrPool) t.free(); pyrPool = []; pyrSize = size;
       // (The samples' mean over the screen, per sample at the middle: what the ladder's count is shared by.)
       const asp = canvas.width / canvas.height; let m = 0, k = 0;
-      for (let y = -0.5 + 1 / 36; y < 0.5; y += 1 / 18) for (let x = -asp / 2 + asp / 64; x < asp / 2; x += asp / 32, k++) m += PYR_FLOOR + Math.exp(-0.5 * (x * x + y * y) / (PYR_R * PYR_R));
-      pyrMean = m / k;
+      for (let y = -0.5 + 1 / 36; y < 0.5; y += 1 / 18) for (let x = -asp / 2 + asp / 64; x < asp / 2; x += asp / 32, k++) m += Math.exp(-0.5 * (x * x + y * y) / (PYR_R * PYR_R));
+      pyrGauss = m / k;
     }
     if (!levels.length) levels.push(pyrNew(2));
     // Finer ones that have lost the middle (moved away from), or are too fine (zoomed out): gone.
@@ -1512,7 +1525,8 @@ void main() {
   // This frame's samples into each level. False when there's nothing more to add (still, and full).
   function pyrRender() {
     pyrManage();
-    const [sc, aa] = steps()[step], k = sc * sc * aa * aa / pyrMean;
+    const floor = explore && explore.phase === 'out' ? PYR_FLOOR_OUT : PYR_FLOOR;
+    const [sc, aa] = steps()[step], k = sc * sc * aa * aa / (floor + pyrGauss);
     let drew = false;
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     levels.forEach((l, i) => {
@@ -1527,9 +1541,10 @@ void main() {
       if (inner) gl.uniform4f(u.uPyrIn, inner.x, inner.y, inner.px * inner.t.w * 0.42, inner.px * inner.t.h * 0.42);
       else gl.uniform4f(u.uPyrIn, 0, 0, 0, 0);
       gl.uniform2f(u.uPyrInRot, inner ? Math.cos(inner.a) : 1, inner ? Math.sin(inner.a) : 0);
-      // (A new coarsest level's first pass everywhere it's needed: zooming out, the screen's edge
+      // (A new coarsest level's first passes everywhere it's needed: zooming out, the screen's edge
       // would otherwise wait on its sparse samples.)
-      gl.uniform4f(u.uPyrD, l.n === 1 && i === levels.length - 1 ? 1e3 : k, PYR_R, PYR_FLOOR, q * q);
+      gl.uniform4f(u.uPyrD, l.n <= 2 && i === levels.length - 1 ? 1e3 : k, PYR_R, floor, q * q);
+      gl.uniform1f(u.uPyrTile, Math.min(16, Math.max(1, Math.round(8 / q))));
       });
     });
     gl.disable(gl.BLEND);
@@ -1684,11 +1699,12 @@ void main() {
       const ease = smooth(0, easeFor, steerT) * (0.25 + 0.75 * smooth(minH, minH * 6, view.h)) * restEase;
       let zoomOct = -ZOOM_RATE * ease, driftEase = ease;   // (octaves a second; out is +)
       if (chosen && !leaving) {
-        const wander = () => ({ phase: 'wander', until: now + WANDER[0] + rand() * (WANDER[1] - WANDER[0]), t0: now });
+        const wander = () => { visited.push({ x: view.x, y: view.y }); return { phase: 'wander', until: now + WANDER[0] + rand() * (WANDER[1] - WANDER[0]), t0: now }; };
         if (!explore && view.h <= minH * EXPLORE_AT) explore = wander();
         else if (explore && explore.phase === 'wander' && now > explore.until)
           explore = { phase: 'out', to: Math.min(startH * 0.5, minH * 2 ** (OUT_OCT[0] + rand() * (OUT_OCT[1] - OUT_OCT[0]))), t0: now };
         else if (explore && explore.phase === 'out' && view.h >= explore.to) explore = { phase: 'in', t0: now };
+        if (explore && explore.phase === 'out' && now - explore.t0 < dt * 1.5) visited.push({ x: view.x, y: view.y });   // (and where it left from)
         else if (explore && explore.phase === 'in' && view.h <= minH * EXPLORE_AT) explore = wander();
         if (explore) {
           // (The zoom's speed eased from one phase's to the next: no jolt as it turns round.)
@@ -1721,7 +1737,14 @@ void main() {
     // Fading in only once the blend has a few frames (or the refinement is under way): the very
     // first frames are single noisy samples.
     if (fadeDir < 0 || frames >= READY_FRAMES || refining || now - beganAt > 1) fade = Math.min(1, Math.max(0, fade + fadeDir * dt / FADE));
-    if (leaving && fade <= 0) { chosen = false; begin(nextFitting(at)); return; }
+    if (leaving && fade <= 0 && !starting) {   // (once: begin's still loading the next for a while)
+      // (A picked one's next pearl: another picked at random, which stays too, not back to cycling.)
+      const i = pickedNext !== null ? pickedNext : nextFitting(at);
+      chosen = pickedNext !== null; pickedNext = null;
+      if (chosen && document.body.classList.contains('theatre') && order[i]) history.replaceState({ ui: 'theatre', id: order[i].id }, '', '#live-' + order[i].id);
+      begin(i);
+      return;
+    }
     const pv = prevView;
     still = pv && pv.x === view.x && pv.y === view.y && pv.h === view.h ? still + 1 : 0;   // (the turn aside: a rest turns on)
     // (and on through a fade out from a still view, the depth's end: stopped as it began fading,
@@ -1868,7 +1891,14 @@ void main() {
   });
 
   window.UILive = {
-    next() { leaving = true; fadeDir = -1; holdUntil = -1e9; settleAt = null; restHolding = false; restWaiting = false; },
+    next() {
+      // Picked from the gallery, the next pearl picks another at random, and stays on it (Dan:
+      // "chooses a different fractal but doesn't go into cycling them").
+      if (chosen && cur) {
+        const others = order.map((p, i) => i).filter(i => order[i].id !== cur.pick.id && fits(order[i]));
+        if (others.length) pickedNext = others[Math.floor(Math.random() * others.length)];
+      }
+      leaving = true; fadeDir = -1; holdUntil = -1e9; settleAt = null; restHolding = false; restWaiting = false; },
     // Straight to that one (the gallery's full-tab view), from its start.
     show(id) {
       wanted = id;
@@ -1920,7 +1950,7 @@ void main() {
       return iterCap;
     },
     togglePause() { paused = !paused; if (paused) loadNext(); restHolding = false; restWaiting = false; endRest = false; if (ended) { ended = false; leaving = false; fadeDir = 1; } if (!paused) { steerT = 0; easeFor = 1.2; holdUntil = -1e9; settleAt = null; movedT = 0; } return paused; },
-    state: () => ({ iterCap, heavyCost, gpuRate, fitting: order.filter(fits).length, of: order.length, endRest, ended, restWhy, restRate, rest: restHolding ? (restWaiting ? 'settling' : 'ending') : '', restFor: restHolding ? +(performance.now() / 1000 - restAt).toFixed(1) : 0, fade, leaving, step, scale: steps()[step][0], still, refining, refN, refMix, bands, bandMs, frameInt, refDuty, refScale: refScaleNow(), acc: acc && acc.w + "x" + acc.h, frames, h: view.h, a: view.a, x: view.x, y: view.y, looking, minH, refAng, refAngGo, refCap, fovK, explore: explore && explore.phase, chosen, levels: levels.map(l => +pyrQ(l).toFixed(2) + ':' + l.n), canvas: canvas.width + "x" + canvas.height, refA: refView ? refView.a : null, picRho, edgeMiss: { ...edgeMiss }, moonFresh, rateKnown }),
+    state: () => ({ iterCap, heavyCost, gpuRate, fitting: order.filter(fits).length, of: order.length, endRest, ended, restWhy, restRate, rest: restHolding ? (restWaiting ? 'settling' : 'ending') : '', restFor: restHolding ? +(performance.now() / 1000 - restAt).toFixed(1) : 0, fade, leaving, step, scale: steps()[step][0], still, refining, refN, refMix, bands, bandMs, frameInt, refDuty, refScale: refScaleNow(), acc: acc && acc.w + "x" + acc.h, frames, h: view.h, a: view.a, x: view.x, y: view.y, looking, minH, refAng, refAngGo, refCap, fovK, starting, pickedNext, explore: explore && explore.phase, chosen, visited: visited.length, levels: levels.map(l => +pyrQ(l).toFixed(2) + ':' + l.n), canvas: canvas.width + "x" + canvas.height, refA: refView ? refView.a : null, picRho, edgeMiss: { ...edgeMiss }, moonFresh, rateKnown }),
   };
 
   // The GPU lost (a draw that ran too long gets the GPU reset, Chrome showing a white canvas with a
