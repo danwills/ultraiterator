@@ -660,16 +660,22 @@ void main() {
     return out + src.slice(i);
   }
   const SLOW = +(new URLSearchParams(location.search).get('slow') || 0);
-  // A pixel drawn with a new program as soon as it's linked: a phone's driver (Dan's S22) finished
+  // A pixel drawn with a new program before it's shown: a phone's driver (Dan's S22) finished
   // compiling only at its first draw, whatever KHR_parallel_shader_compile said, so the fade-in
-  // stalled 1.5-2 s. Now that's here, at the rest it's loaded in (the view still), instead.
+  // stalled 1.5-2 s. The desktop's does too (100-500 ms measured on the GTX 960). It had been
+  // drawn as soon as it was linked, a few seconds into the one before (Dan: "a short stall just
+  // after a new fractal starts"), so now it's drawn in the black between them (begin), and waited
+  // for there (a pixel read back), so none of it spills into the fade-in. Its compile, which
+  // doesn't stall the page, still happens during the one before.
   const warmT = target2d(1, 1, gl.RGBA8);
+  const warmPx = new Uint8Array(4);
   function warm(prog) {
     if (gl.isContextLost()) return;
     const fb = gl.getParameter(gl.FRAMEBUFFER_BINDING), vp = gl.getParameter(gl.VIEWPORT), was = gl.getParameter(gl.CURRENT_PROGRAM);
     gl.bindFramebuffer(gl.FRAMEBUFFER, warmT.fb);
     gl.useProgram(prog);
     quadDraw(1, 1);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, warmPx);
     gl.useProgram(was); gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(vp[0], vp[1], vp[2], vp[3]);
   }
   const loaded = new Map();
@@ -679,8 +685,7 @@ void main() {
         const src = capSource(await (await fetch('live/' + pick.id + '.glsl')).text());
         if (SLOW) await new Promise(r => setTimeout(r, SLOW));   // (?slow=ms: a slow compile, to test the wait)
         const [prog, tex] = await Promise.all([program(HEAD + common + src + MAIN), gradient(pick.id)]);
-        warm(prog);
-        return { pick, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq', 'uPyrScr', 'uPyrScrRot', 'uPyrIn', 'uPyrInRot', 'uPyrD']) };
+        return { pick, warmed: false, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq', 'uPyrScr', 'uPyrScrRot', 'uPyrIn', 'uPyrInRot', 'uPyrD']) };
       })());
     }
     return loaded.get(pick.id);
@@ -698,12 +703,14 @@ void main() {
   // so compiling as each one began made its start sluggish (Dan). (One not ready by the end is
   // waited for, its render showing.)
   const loadNext = () => { if (order.length) load(order[nextFitting(at)]).catch(() => {}); };
-  // Without rests (PYR), this long after it's faded in, so the next is ready by its end.
-  const PRELOAD_AFTER = 2;
+  // Without rests (PYR), as this one starts fading out: the driver's link at the end of a compile
+  // holds the GPU 200-500 ms (GTX 960; whatever the page does: it's the browser's GPU process), and
+  // compiled during the dive, that was a jolt a few seconds into the one before (Dan: rather in the
+  // black). The black waits for it only when the compile takes longer than the fade.
   let preloaded = false;
   // s of waiting before the render's shown (was 0.4, and straight away for the page's first: Dan
   // saw it flash up each time, "fade to black and fade in the new shader while both are realtime";
-  // now only a very slow device sees it, the next one compiled ahead meanwhile: PRELOAD_AFTER)
+  // now only a very slow device sees it, the next one compiling from the fade-out's start)
   const WAIT_SHOW = 4;   // (queued: a show() that came while starting)
   // A fractal that didn't load (Dan: clicking one, it cycled through them all, a frame each): it
   // had been dropped and the next begun at once, so with the network down (each fetch failing at
@@ -752,6 +759,7 @@ void main() {
     starting = false;
     clearTimeout(waitT);
     if (queued !== null) { const q = queued; queued = null; begin(q); return; }
+    if (!next.warmed) { warm(next.prog); next.warmed = true; }   // (in the black: see warm)
     cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; preloaded = false; proved = false; cheapNext = false;
     if (PIN_STEP === null) { step = startStep(pick); ceiling = 99; frameTimes = []; }
     showName(pick);
@@ -1707,7 +1715,7 @@ void main() {
       refMix = Math.min(1, (now - refStartT) / REF_IN);
     } else {
       refMix = Math.max(0, refMix - dt / REF_OUT);
-      if (PYR && !preloaded && fullAt && now - fullAt > PRELOAD_AFTER) { preloaded = true; loadNext(); }
+      if (PYR && !preloaded && leaving) { preloaded = true; loadNext(); }
     if (PYR) { if (!pyrRender() && fade >= 1) return; }   // (still and full: the canvas keeps its picture)
       else renderTaa();
     }
