@@ -517,14 +517,15 @@ void main() {
   if (!gl) { document.body.classList.add('no-live'); return; }
   const floatHist = !!gl.getExtension('EXT_color_buffer_float');
   const canRefine = floatHist && !!gl.getExtension('EXT_float_blend');
-  // The sample pyramid (?pyr=1, to try): no rests, it never stops to refine. Each frame's samples
+  // The sample pyramid (the way since 2026-12-08; ?pyr=0 for the old rests, which a browser
+  // without float blending still gets): no rests, it never stops to refine. Each frame's samples
   // go into textures fixed on the plane, not the screen, so they keep counting as it moves (it
   // only zooms, drifts and turns over a picture that doesn't change), and nothing is resampled
   // from frame to frame. Levels an octave apart: the finest's texels start at half a screen
   // pixel and grow to one as it zooms in, when a finer one starts; the coarser ones fill in
   // round it. Each frame's samples are spread most in the middle (PYR_R screen heights, as a
   // Gaussian, PYR_FLOOR of it at least), as many on average as the quality ladder's step has.
-  const PYR = new URLSearchParams(location.search).get('pyr') === '1' && canRefine;
+  const PYR = new URLSearchParams(location.search).get('pyr') !== '0' && canRefine;
   const PYR_OVER = 1.25, PYR_LEVELS = 4, PYR_R = 0.2, PYR_FLOOR = 0.05, PYR_PASSES = 4096;
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
