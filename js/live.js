@@ -245,9 +245,9 @@ void main() {
     frag = vec4(c * uFade * v, 1.0);
 }`;
 
-  // The sample pyramid to the screen (PYR): each level's average (sums over counts, bilinear),
-  // finest first, each counting for as much as it has samples a screen pixel (full at uNFull),
-  // faded out near its edge; then sharpened a little, eased in with the samples there.
+  // The sample pyramid to the screen (PYR): the levels' averages (sums over counts, bilinear),
+  // each weighted by its samples a screen pixel there (lev), faded out near its edge; then
+  // sharpened a little, eased in with the samples there.
   const PYR_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uL0, uL1, uL2, uL3;
@@ -256,11 +256,13 @@ uniform vec2 uLRot[4], uLRes[4];
 uniform int uLN;
 uniform vec3 uView;
 uniform vec2 uRot, uRes;
-uniform float uFade, uSharp, uNFull;
+uniform float uFade, uSharp;
 out vec4 frag;
 vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x * p.y); }
 vec4 tf(sampler2D s, ivec2 p, ivec2 hi) { return texelFetch(s, clamp(p, ivec2(0), hi), 0); }
-// Level i at plane point o: (its average, its weight); n gets its samples a screen pixel.
+// Level i at plane point o: (its average, its weight); n gets its samples a screen pixel. Its
+// weight is those samples (so a new finer level comes in as its samples mount, not at once: it
+// had flickered in), less once its texels are past a screen pixel (it's blurrier than that).
 vec4 lev(sampler2D s, int i, vec2 o, out float n) {
     n = 0.0;
     vec2 q = uiTurn(uLRot[i] * vec2(1.0, -1.0), o - uLF[i].xy) / uLF[i].z + 0.5 * uLRes[i];
@@ -273,16 +275,16 @@ vec4 lev(sampler2D s, int i, vec2 o, out float n) {
     if (a.a <= 0.0) return vec4(0.0);
     float k = uLF[i].z / (uView.z / uRes.y);   // its texel, in screen pixels
     n = a.a / (k * k);
-    return vec4(a.rgb / a.a, edge * min(n / uNFull, 1.0));
+    return vec4(a.rgb / a.a, edge * n / max(1.0, k * k));
 }
 vec4 colAt(vec2 f) {
     vec2 o = uView.xy + uiTurn(uRot, (f - 0.5 * uRes) * (uView.z / uRes.y));
     vec3 c = vec3(0.0); float A = 0.0, N = 0.0, n;
     vec4 l;
-    l = lev(uL0, 0, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a;
-    if (uLN > 1 && A < 0.999) { l = lev(uL1, 1, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a; }
-    if (uLN > 2 && A < 0.999) { l = lev(uL2, 2, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a; }
-    if (uLN > 3 && A < 0.999) { l = lev(uL3, 3, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a; }
+    l = lev(uL0, 0, o, n); c += l.a * l.rgb; N += l.a * n; A += l.a;
+    if (uLN > 1) { l = lev(uL1, 1, o, n); c += l.a * l.rgb; N += l.a * n; A += l.a; }
+    if (uLN > 2) { l = lev(uL2, 2, o, n); c += l.a * l.rgb; N += l.a * n; A += l.a; }
+    if (uLN > 3) { l = lev(uL3, 3, o, n); c += l.a * l.rgb; N += l.a * n; A += l.a; }
     return A > 0.0 ? vec4(c / A, N / A) : vec4(0.0);
 }
 void main() {
@@ -523,7 +525,7 @@ void main() {
   // round it. Each frame's samples are spread most in the middle (PYR_R screen heights, as a
   // Gaussian, PYR_FLOOR of it at least), as many on average as the quality ladder's step has.
   const PYR = new URLSearchParams(location.search).get('pyr') === '1' && canRefine;
-  const PYR_OVER = 1.25, PYR_LEVELS = 4, PYR_R = 0.2, PYR_FLOOR = 0.05, PYR_NFULL = 4, PYR_PASSES = 4096;
+  const PYR_OVER = 1.25, PYR_LEVELS = 4, PYR_R = 0.2, PYR_FLOOR = 0.05, PYR_PASSES = 4096;
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
   let common = '';
@@ -599,7 +601,7 @@ void main() {
   function uniforms(p, names) { const u = {}; for (const n of names) u[n] = gl.getUniformLocation(p, n); return u; }
   const resolve = link(RESOLVE_FS).p, show = link(SHOW_FS).p, bake = link(BAKE_FS).p;
   const pyrShow = PYR ? link(PYR_FS).p : null;
-  const PU = PYR ? uniforms(pyrShow, ['uL0', 'uL1', 'uL2', 'uL3', 'uLF', 'uLRot', 'uLRes', 'uLN', 'uView', 'uRot', 'uRes', 'uFade', 'uSharp', 'uNFull']) : null;
+  const PU = PYR ? uniforms(pyrShow, ['uL0', 'uL1', 'uL2', 'uL3', 'uLF', 'uLRot', 'uLRes', 'uLN', 'uView', 'uRot', 'uRes', 'uFade', 'uSharp']) : null;
   const BU = uniforms(bake, ['uAcc', 'uHist', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSeed', 'uSeedGo']);
   const RU = uniforms(resolve, ['uCur', 'uHist', 'uRes', 'uCurRes', 'uCurH', 'uJitter', 'uView', 'uPrev', 'uKeep', 'uClip', 'uRot', 'uPrevRot']);
   const SU = uniforms(show, ['uTex', 'uAcc', 'uFade', 'uRefMix', 'uSeed', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSmooth', 'uHistRes', 'uSeedGo', 'uSharp']);
@@ -685,7 +687,6 @@ void main() {
 
   function showName(pick) {
     if (info) info.textContent = pick.name.replace(/_dotdotdot_/g, ' … ').replace(/_/g, ' ');
-    if (poster) poster.style.backgroundImage = 'url(live/' + pick.id + '.webp)';
   }
 
   // (starting: a begin is waiting for its fractal; frames meanwhile mustn't start more. They had,
@@ -696,7 +697,13 @@ void main() {
   // so compiling as each one began made its start sluggish (Dan). (One not ready by the end is
   // waited for, its render showing.)
   const loadNext = () => { if (order.length) load(order[nextFitting(at)]).catch(() => {}); };
-  const WAIT_SHOW = 0.4;   // s of waiting before the render's shown   // (queued: a show() that came while starting)
+  // Without rests (PYR), this long after it's faded in, so the next is ready by its end.
+  const PRELOAD_AFTER = 2;
+  let preloaded = false;
+  // s of waiting before the render's shown (was 0.4, and straight away for the page's first: Dan
+  // saw it flash up each time, "fade to black and fade in the new shader while both are realtime";
+  // now only a very slow device sees it, the next one compiled ahead meanwhile: PRELOAD_AFTER)
+  const WAIT_SHOW = 4;   // (queued: a show() that came while starting)
   // A fractal that didn't load (Dan: clicking one, it cycled through them all, a frame each): it
   // had been dropped and the next begun at once, so with the network down (each fetch failing at
   // once) the list emptied in seconds, and a failed load stayed failed. Now its render shows and
@@ -736,7 +743,7 @@ void main() {
       if (!starting) return;
       if (poster) { poster.style.backgroundImage = 'url(live/' + pick.id + '.webp)'; poster.classList.remove('gone'); }
       document.body.classList.add('waiting');
-    }, first ? 0 : WAIT_SHOW * 1000);
+    }, WAIT_SHOW * 1000);
     let next;
     try { next = await load(pick); }
     catch (e) { starting = false; clearTimeout(waitT); loadFailed(pick, e); return; }
@@ -744,7 +751,7 @@ void main() {
     starting = false;
     clearTimeout(waitT);
     if (queued !== null) { const q = queued; queued = null; begin(q); return; }
-    cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; proved = false; cheapNext = false;
+    cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; preloaded = false; proved = false; cheapNext = false;
     if (PIN_STEP === null) { step = startStep(pick); ceiling = 99; frameTimes = []; }
     showName(pick);
     // The whole 2k to start with, then in until fp32 runs out (its depth past the 2k).
@@ -1534,7 +1541,7 @@ void main() {
     gl.uniform2f(PU.uRot, Math.cos(view.a), Math.sin(view.a));
     gl.uniform2f(PU.uRes, w, h);
     gl.uniform1f(PU.uFade, fade * fade * (3 - 2 * fade));
-    gl.uniform1f(PU.uSharp, SHARP); gl.uniform1f(PU.uNFull, PYR_NFULL);
+    gl.uniform1f(PU.uSharp, SHARP);
     quadDraw(w, h);
   }
 
@@ -1699,7 +1706,8 @@ void main() {
       refMix = Math.min(1, (now - refStartT) / REF_IN);
     } else {
       refMix = Math.max(0, refMix - dt / REF_OUT);
-      if (PYR) { if (!pyrRender() && fade >= 1) return; }   // (still and full: the canvas keeps its picture)
+      if (PYR && !preloaded && fullAt && now - fullAt > PRELOAD_AFTER) { preloaded = true; loadNext(); }
+    if (PYR) { if (!pyrRender() && fade >= 1) return; }   // (still and full: the canvas keeps its picture)
       else renderTaa();
     }
     if (PYR) pyrPresent(); else present();
