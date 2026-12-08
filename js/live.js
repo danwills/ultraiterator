@@ -21,6 +21,15 @@ uniform int uLake;         // 1: alpha is how much isn't lake (the steering's lo
 uniform float uIterCap;    // each layer's iterations x this (1: as UF has them; the iterations pearl)
 uniform vec4 uFovea;       // the refinement's samples, most in the middle: (centre px, radius px, least share); radius 0: every pixel
 uniform float uFovSeq;     // this pass's step along each tile's own sequence
+// The sample pyramid (PYR): drawing into one of its levels, a texture fixed on the plane. Its
+// tiles are sampled with a chance that's highest in the screen's middle; none off the screen, or
+// inside the next finer level (uPyrIn), which has them there.
+uniform vec4 uPyrScr;      // the screen's view: middle (x, y), height, and its aspect (0: not a level)
+uniform vec2 uPyrScrRot;
+uniform vec4 uPyrIn;       // the finer level: middle (x, y), half its width and height (0: none)
+uniform vec2 uPyrInRot;
+uniform vec4 uPyrD;        // samples a screen pixel: x (floor + Gaussian of y screen heights); w, this level's texels a screen pixel
+float uiHash(vec2 t) { return fract(sin(dot(t, vec2(12.9898, 78.233))) * 43758.5453); }
 out vec4 frag;
 float gInside, gLayers;    // layers inside, of those run, for this sample (counted in at each layer's inside branch)
 vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x * p.y); }   // p turned by r = (cos, sin)
@@ -35,12 +44,27 @@ void main() {
     if (uFovea.z > 0.0) {
         vec2 t = floor(gl_FragCoord.xy / 8.0), d = (t + 0.5) * 8.0 - uFovea.xy;
         float p = max(uFovea.w, exp(-0.5 * dot(d, d) / (uFovea.z * uFovea.z)));
-        if (fract(fract(sin(dot(t, vec2(12.9898, 78.233))) * 43758.5453) + uFovSeq) >= p) discard;
+        if (fract(uiHash(t) + uFovSeq) >= p) discard;
+    }
+    vec2 jit = uJitter;
+    if (uPyrScr.w > 0.0) {
+        vec2 t = floor(gl_FragCoord.xy / 8.0);
+        vec2 P = uView.xy + uiTurn(uRot, ((t + 0.5) * 8.0 - 0.5 * uRes) * (uView.z / uRes.y));
+        vec2 s = uiTurn(uPyrScrRot * vec2(1.0, -1.0), P - uPyrScr.xy) / uPyrScr.z;   // in screen heights from its middle
+        float m = 8.0 * uView.z / uRes.y / uPyrScr.z;   // a tile, in screen heights
+        if (abs(s.x) > 0.5 * uPyrScr.w + m || abs(s.y) > 0.5 + m) discard;
+        if (uPyrIn.z > 0.0) { vec2 q = uiTurn(uPyrInRot * vec2(1.0, -1.0), P - uPyrIn.xy); if (abs(q.x) < uPyrIn.z && abs(q.y) < uPyrIn.w) discard; }
+        float p = uPyrD.x * (uPyrD.z + exp(-0.5 * dot(s, s) / (uPyrD.y * uPyrD.y))) * uPyrD.w;
+        float h = uiHash(t);
+        if (fract(h + uFovSeq) >= p) discard;
+        // Each tile's own turn of the pass's sub-texel spot, so the passes a tile gets don't line
+        // up with the spots' sequence.
+        jit = fract(uJitter + 0.5 + vec2(h, uiHash(t + 17.0))) - 0.5;
     }
     vec3 sum = vec3(0.0);
     float px = uView.z / uRes.y, lake = 0.0;
     for (int j = 0; j < uAA; j++) for (int i = 0; i < uAA; i++) {
-        vec2 f = gl_FragCoord.xy + uJitter + (vec2(i, j) + 0.5) / float(uAA) - 0.5;
+        vec2 f = gl_FragCoord.xy + jit + (vec2(i, j) + 0.5) / float(uAA) - 0.5;
         gInside = 0.0; gLayers = 0.0;
         sum += liveColour(uView.xy + uiTurn(uRot, (f - 0.5 * uRes) * px));
         if (gLayers > 0.0) lake += gInside / gLayers;
@@ -219,6 +243,60 @@ void main() {
     float r = length(q * vec2(uRes.x / length(uRes), uRes.y / length(uRes))) * 1.4142;
     float v = mix(1.0, 0.7, smoothstep(0.45, 1.0, r));
     frag = vec4(c * uFade * v, 1.0);
+}`;
+
+  // The sample pyramid to the screen (PYR): each level's average (sums over counts, bilinear),
+  // finest first, each counting for as much as it has samples a screen pixel (full at uNFull),
+  // faded out near its edge; then sharpened a little, eased in with the samples there.
+  const PYR_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uL0, uL1, uL2, uL3;
+uniform vec4 uLF[4];       // each level's middle (x, y) and texel size, plane units
+uniform vec2 uLRot[4], uLRes[4];
+uniform int uLN;
+uniform vec3 uView;
+uniform vec2 uRot, uRes;
+uniform float uFade, uSharp, uNFull;
+out vec4 frag;
+vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x * p.y); }
+vec4 tf(sampler2D s, ivec2 p, ivec2 hi) { return texelFetch(s, clamp(p, ivec2(0), hi), 0); }
+// Level i at plane point o: (its average, its weight); n gets its samples a screen pixel.
+vec4 lev(sampler2D s, int i, vec2 o, out float n) {
+    n = 0.0;
+    vec2 q = uiTurn(uLRot[i] * vec2(1.0, -1.0), o - uLF[i].xy) / uLF[i].z + 0.5 * uLRes[i];
+    vec2 e = min(q, uLRes[i] - q);
+    float edge = smoothstep(1.0, 8.0, min(e.x, e.y));
+    if (edge <= 0.0) return vec4(0.0);
+    vec2 p = q - 0.5, t = fract(p);
+    ivec2 b = ivec2(floor(p)), hi = ivec2(uLRes[i]) - 1;
+    vec4 a = mix(mix(tf(s, b, hi), tf(s, b + ivec2(1, 0), hi), t.x), mix(tf(s, b + ivec2(0, 1), hi), tf(s, b + ivec2(1, 1), hi), t.x), t.y);
+    if (a.a <= 0.0) return vec4(0.0);
+    float k = uLF[i].z / (uView.z / uRes.y);   // its texel, in screen pixels
+    n = a.a / (k * k);
+    return vec4(a.rgb / a.a, edge * min(n / uNFull, 1.0));
+}
+vec4 colAt(vec2 f) {
+    vec2 o = uView.xy + uiTurn(uRot, (f - 0.5 * uRes) * (uView.z / uRes.y));
+    vec3 c = vec3(0.0); float A = 0.0, N = 0.0, n;
+    vec4 l;
+    l = lev(uL0, 0, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a;
+    if (uLN > 1 && A < 0.999) { l = lev(uL1, 1, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a; }
+    if (uLN > 2 && A < 0.999) { l = lev(uL2, 2, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a; }
+    if (uLN > 3 && A < 0.999) { l = lev(uL3, 3, o, n); c += (1.0 - A) * l.a * l.rgb; N += (1.0 - A) * l.a * n; A += (1.0 - A) * l.a; }
+    return A > 0.0 ? vec4(c / A, N / A) : vec4(0.0);
+}
+void main() {
+    vec2 f = gl_FragCoord.xy;
+    vec4 c = colAt(f);
+    float k = uSharp * smoothstep(4.0, 32.0, c.a);
+    vec3 col = c.rgb;
+    if (k > 0.0) {
+        vec3 nb = (colAt(f + vec2(1.0, 0.0)).rgb + colAt(f - vec2(1.0, 0.0)).rgb + colAt(f + vec2(0.0, 1.0)).rgb + colAt(f - vec2(0.0, 1.0)).rgb) * 0.25;
+        col = clamp(col + k * (col - nb), 0.0, 1.0);
+    }
+    vec2 q = (f / uRes - 0.5) * 2.0;
+    float r = length(q * vec2(uRes.x / length(uRes), uRes.y / length(uRes))) * 1.4142;
+    frag = vec4(col * uFade * mix(1.0, 0.7, smoothstep(0.45, 1.0, r)), 1.0);
 }`;
 
   // The refinement so far, as a picture, into the moving view's buffer (at the view as it is now):
@@ -437,6 +515,15 @@ void main() {
   if (!gl) { document.body.classList.add('no-live'); return; }
   const floatHist = !!gl.getExtension('EXT_color_buffer_float');
   const canRefine = floatHist && !!gl.getExtension('EXT_float_blend');
+  // The sample pyramid (?pyr=1, to try): no rests, it never stops to refine. Each frame's samples
+  // go into textures fixed on the plane, not the screen, so they keep counting as it moves (it
+  // only zooms, drifts and turns over a picture that doesn't change), and nothing is resampled
+  // from frame to frame. Levels an octave apart: the finest's texels start at half a screen
+  // pixel and grow to one as it zooms in, when a finer one starts; the coarser ones fill in
+  // round it. Each frame's samples are spread most in the middle (PYR_R screen heights, as a
+  // Gaussian, PYR_FLOOR of it at least), as many on average as the quality ladder's step has.
+  const PYR = new URLSearchParams(location.search).get('pyr') === '1' && canRefine;
+  const PYR_OVER = 1.25, PYR_LEVELS = 4, PYR_R = 0.2, PYR_FLOOR = 0.05, PYR_NFULL = 4, PYR_PASSES = 4096;
   const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
   let common = '';
@@ -511,6 +598,8 @@ void main() {
   }
   function uniforms(p, names) { const u = {}; for (const n of names) u[n] = gl.getUniformLocation(p, n); return u; }
   const resolve = link(RESOLVE_FS).p, show = link(SHOW_FS).p, bake = link(BAKE_FS).p;
+  const pyrShow = PYR ? link(PYR_FS).p : null;
+  const PU = PYR ? uniforms(pyrShow, ['uL0', 'uL1', 'uL2', 'uL3', 'uLF', 'uLRot', 'uLRes', 'uLN', 'uView', 'uRot', 'uRes', 'uFade', 'uSharp', 'uNFull']) : null;
   const BU = uniforms(bake, ['uAcc', 'uHist', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSeed', 'uSeedGo']);
   const RU = uniforms(resolve, ['uCur', 'uHist', 'uRes', 'uCurRes', 'uCurH', 'uJitter', 'uView', 'uPrev', 'uKeep', 'uClip', 'uRot', 'uPrevRot']);
   const SU = uniforms(show, ['uTex', 'uAcc', 'uFade', 'uRefMix', 'uSeed', 'uRes', 'uAccRes', 'uView', 'uRefView', 'uRot', 'uRefRot', 'uHistView', 'uHistRot', 'uSmooth', 'uHistRes', 'uSeedGo', 'uSharp']);
@@ -588,7 +677,7 @@ void main() {
         if (SLOW) await new Promise(r => setTimeout(r, SLOW));   // (?slow=ms: a slow compile, to test the wait)
         const [prog, tex] = await Promise.all([program(HEAD + common + src + MAIN), gradient(pick.id)]);
         warm(prog);
-        return { pick, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq']) };
+        return { pick, prog, tex, maps: mapsOf(src), uni: uniforms(prog, ['uGrad', 'uAA', 'uView', 'uRes', 'uJitter', 'uRot', 'uLake', 'uIterCap', 'uFovea', 'uFovSeq', 'uPyrScr', 'uPyrScrRot', 'uPyrIn', 'uPyrInRot', 'uPyrD']) };
       })());
     }
     return loaded.get(pick.id);
@@ -673,7 +762,7 @@ void main() {
     lastLook = performance.now() / 1000 - RETARGET + 1.0; steerT = 0; easeFor = 4; turnSteer = 0;
     // (the first rest a quarter of the usual way in, as if it had joined a cycle partway through)
     holdUntil = -1e9; movedT = 0; nextRest = restIn() / 4; settleAt = null; restHolding = false; restWaiting = false; endRest = false; ended = false;
-    fade = 0; fadeDir = 1; leaving = false; frames = 0; still = 0; prevView = null; stopRefine(); refMix = 0;
+    fade = 0; fadeDir = 1; leaving = false; frames = 0; still = 0; prevView = null; stopRefine(); refMix = 0; if (PYR) pyrReset();
     if (document.body.classList.contains('waiting')) fade = 1;   // (the canvas's own opacity does the cross-fade)
     // (The next one compiles at this one's first rest: loadNext.)
   }
@@ -685,10 +774,11 @@ void main() {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
-  function drawFractal(w, h, v, aa, jx, jy, lake, fov) {
+  function drawFractal(w, h, v, aa, jx, jy, lake, fov, more) {   // (more(u): more uniforms, just before it draws)
     const u = cur.uni;
     gl.useProgram(cur.prog);
     gl.uniform4f(u.uFovea, ...(fov ? fov.c : [0, 0, 0, 0])); gl.uniform1f(u.uFovSeq, fov ? fov.seq : 0);
+    gl.uniform4f(u.uPyrScr, 0, 0, 0, 0);
     gl.uniform1i(u.uLake, lake ? 1 : 0);
     gl.uniform1f(u.uIterCap, iterCap);
     gl.activeTexture(gl.TEXTURE0);
@@ -699,6 +789,7 @@ void main() {
     gl.uniform2f(u.uRes, w, h);
     gl.uniform2f(u.uJitter, jx, jy);
     gl.uniform2f(u.uRot, Math.cos(v.a), Math.sin(v.a));
+    if (more) more(u);
     quadDraw(w, h);
   }
 
@@ -806,7 +897,7 @@ void main() {
     gl.useProgram(cur.prog);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, cur.tex);
     gl.uniform1i(u.uGrad, 0); gl.uniform1i(u.uAA, 1); gl.uniform1i(u.uLake, 1); gl.uniform1f(u.uIterCap, iterCap);
-    gl.uniform4f(u.uFovea, 0, 0, 0, 0);
+    gl.uniform4f(u.uFovea, 0, 0, 0, 0); gl.uniform4f(u.uPyrScr, 0, 0, 0, 0);
     gl.uniform2f(u.uRes, D, D); gl.uniform2f(u.uJitter, 0, 0); gl.uniform2f(u.uRot, ca, sa);
     gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     spots.forEach((p, i) => LOOK_DEEP.forEach((k, j) => {
@@ -1003,6 +1094,7 @@ void main() {
   let histOver = 1, curOver = 1;
   const ov = v => ({ ...v, h: v.h * curOver });
   function resize() {
+    if (PYR) { pyrPresentSize(); return; }   // (none of the moving view's buffers)
     const r = canvas.getBoundingClientRect();
     const margined = s => {
       const hi = Math.max(16, Math.round(r.height * s)), m = Math.ceil(hi * HIST_MARGIN) + 2;
@@ -1354,6 +1446,98 @@ void main() {
     quadDraw(w, h);
   }
 
+  // The sample pyramid (PYR). levels: finest first, each { t, x, y, a, px (a texel, plane units), n (passes) }.
+  let levels = [], pyrPool = [], pyrSize = null, pyrMean = 1;
+  const pyrPx = () => view.h / canvas.height;   // a screen pixel, plane units
+  const pyrQ = l => l.px / pyrPx();             // a level's texel, in screen pixels
+  function pyrFree(l) { pyrPool.push(l.t); }
+  function pyrReset() { for (const l of levels) pyrFree(l); levels = []; }
+  function pyrNew(q) {
+    const w = Math.ceil(canvas.width * PYR_OVER), h = Math.ceil(canvas.height * PYR_OVER);
+    let t = pyrPool.pop();
+    if (!t) t = target2d(w, h, gl.RGBA32F);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    return { t, x: view.x, y: view.y, a: view.a, px: q * pyrPx(), n: 0 };
+  }
+  const pyrCovers = l => covers(view, view.h * canvas.width / canvas.height / 2, view.h / 2, l, l.px * l.t.h, l.t.w / l.t.h);
+  const pyrHasMiddle = l => covers(view, view.h * 0.05, view.h * 0.05, l, l.px * l.t.h, l.t.w / l.t.h);
+  function pyrManage() {
+    // The canvas resized: start again at the new size.
+    const size = canvas.width + 'x' + canvas.height;
+    if (size !== pyrSize) {
+      pyrReset(); for (const t of pyrPool) t.free(); pyrPool = []; pyrSize = size;
+      // (The samples' mean over the screen, per sample at the middle: what the ladder's count is shared by.)
+      const asp = canvas.width / canvas.height; let m = 0, k = 0;
+      for (let y = -0.5 + 1 / 36; y < 0.5; y += 1 / 18) for (let x = -asp / 2 + asp / 64; x < asp / 2; x += asp / 32, k++) m += PYR_FLOOR + Math.exp(-0.5 * (x * x + y * y) / (PYR_R * PYR_R));
+      pyrMean = m / k;
+    }
+    if (!levels.length) levels.push(pyrNew(2));
+    // Finer ones that have lost the middle (moved away from), or are too fine (zoomed out): gone.
+    levels = levels.filter((l, i) => {
+      const keep = i === levels.length - 1 || (pyrHasMiddle(l) && pyrQ(l) >= 0.25);
+      if (!keep) pyrFree(l);
+      return keep;
+    });
+    // A finer one, once the finest's texels are past a screen pixel.
+    if (pyrQ(levels[0]) > 1) levels.unshift(pyrNew(0.5));
+    // The coarsest must cover the screen: if not, another as coarse (or a screen pixel's 2) about here.
+    const last = levels[levels.length - 1];
+    if (!pyrCovers(last)) levels.push(pyrNew(Math.max(2, pyrQ(last))));
+    // ...and the coarsest goes once the next covers the screen and it's very coarse, or there are too many.
+    while (levels.length > 2 && pyrCovers(levels[levels.length - 2]) && (pyrQ(levels[levels.length - 1]) > 4 || levels.length > PYR_LEVELS)) pyrFree(levels.pop());
+    while (levels.length > PYR_LEVELS + 1) pyrFree(levels.pop());
+  }
+  // This frame's samples into each level. False when there's nothing more to add (still, and full).
+  function pyrRender() {
+    pyrManage();
+    const [sc, aa] = steps()[step], k = sc * sc * aa * aa / pyrMean;
+    let drew = false;
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    levels.forEach((l, i) => {
+      if (l.n >= PYR_PASSES) return;
+      const q = pyrQ(l), inner = i > 0 ? levels[i - 1] : null;
+      l.n++; drew = true;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, l.t.fb);
+      drawFractal(l.t.w, l.t.h, { x: l.x, y: l.y, h: l.px * l.t.h, a: l.a }, 1, halton(l.n, 2) - 0.5, halton(l.n, 3) - 0.5, false, { c: [0, 0, 0, 0], seq: (l.n * 0.6180339887) % 1 }, u => {
+      gl.uniform4f(u.uPyrScr, view.x, view.y, view.h, canvas.width / canvas.height);
+      gl.uniform2f(u.uPyrScrRot, Math.cos(view.a), Math.sin(view.a));
+      // (The finer one's inside, a little in from its edge, where it fades: both are sampled there.)
+      if (inner) gl.uniform4f(u.uPyrIn, inner.x, inner.y, inner.px * inner.t.w * 0.42, inner.px * inner.t.h * 0.42);
+      else gl.uniform4f(u.uPyrIn, 0, 0, 0, 0);
+      gl.uniform2f(u.uPyrInRot, inner ? Math.cos(inner.a) : 1, inner ? Math.sin(inner.a) : 0);
+      gl.uniform4f(u.uPyrD, k, PYR_R, PYR_FLOOR, q * q);
+      });
+    });
+    gl.disable(gl.BLEND);
+    prevView = { ...view };
+    frames++;
+    return drew;
+  }
+  function pyrPresentSize() {
+    const r = canvas.getBoundingClientRect(), s = refScaleMax();
+    const w = Math.max(16, Math.round(r.width * s)), h = Math.max(16, Math.round(r.height * s));
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  }
+  function pyrPresent() {
+    const w = canvas.width, h = canvas.height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(pyrShow);
+    const F = new Float32Array(16), R = new Float32Array(8), S = new Float32Array(8);
+    levels.slice(0, 4).forEach((l, i) => {
+      gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, l.t.tex);
+      F.set([l.x, l.y, l.px, 0], i * 4); R.set([Math.cos(l.a), Math.sin(l.a)], i * 2); S.set([l.t.w, l.t.h], i * 2);
+    });
+    for (let i = 0; i < 4; i++) gl.uniform1i(PU['uL' + i], Math.min(i, levels.length - 1));
+    gl.uniform4fv(PU.uLF, F); gl.uniform2fv(PU.uLRot, R); gl.uniform2fv(PU.uLRes, S);
+    gl.uniform1i(PU.uLN, Math.min(4, levels.length));
+    gl.uniform3f(PU.uView, view.x, view.y, view.h);
+    gl.uniform2f(PU.uRot, Math.cos(view.a), Math.sin(view.a));
+    gl.uniform2f(PU.uRes, w, h);
+    gl.uniform1f(PU.uFade, fade * fade * (3 - 2 * fade));
+    gl.uniform1f(PU.uSharp, SHARP); gl.uniform1f(PU.uNFull, PYR_NFULL);
+    quadDraw(w, h);
+  }
+
   // The pause pearl says which it's doing: dim, near the ↻ pearl's black, while it moves (drawing
   // in real time), brightening to white nacre as a still view refines (by samples, on a log scale:
   // the first few dozen show the most). Without refinement, by its still frames' averaging.
@@ -1458,7 +1642,7 @@ void main() {
       // Ease in after a start, a touch or a rest, out into a rest, and out towards the end of its depth.
       steerT += dt; movedT += dt;
       if (settleAt === null && !leaving && fade >= 1) {
-        if (movedT < REST_MOVE_FIRST) {}
+        if (movedT < REST_MOVE_FIRST || PYR) {}   // (the pyramid never rests)
         else if (!endRest && view.h <= minH * END_REST_AT) { settleAt = now; endRest = true; }
         else if (movedT > nextRest && view.h > minH * 8) settleAt = now;
       }
@@ -1501,7 +1685,7 @@ void main() {
     still = pv && pv.x === view.x && pv.y === view.y && pv.h === view.h ? still + 1 : 0;   // (the turn aside: a rest turns on)
     // (and on through a fade out from a still view, the depth's end: stopped as it began fading,
     // its sharp picture went back to the moving view's softer one as it left, Dan: "teasing")
-    const wantRefine = canRefine && TAA && still > STILL_REFINE && (fade >= 1 || (leaving && refining));
+    const wantRefine = canRefine && TAA && !PYR && still > STILL_REFINE && (fade >= 1 || (leaving && refining));
     if (wantRefine && !refining) startRefine();
     if (!wantRefine && refining) { if (refTurns && refN >= REF_SEED) bakeRefined(); stopRefine(); }
     if (refining) {
@@ -1515,9 +1699,10 @@ void main() {
       refMix = Math.min(1, (now - refStartT) / REF_IN);
     } else {
       refMix = Math.max(0, refMix - dt / REF_OUT);
-      renderTaa();
+      if (PYR) { if (!pyrRender() && fade >= 1) return; }   // (still and full: the canvas keeps its picture)
+      else renderTaa();
     }
-    present();
+    if (PYR) pyrPresent(); else present();
     if (document.body.classList.contains('waiting') && (frames >= READY_FRAMES || now - beganAt > 1)) document.body.classList.remove('waiting');
     if (poster && fade > 0.99 && !document.body.classList.contains('waiting')) poster.classList.add('gone');
   }
@@ -1675,7 +1860,7 @@ void main() {
       return ms;
     },
     // (For tests: the view put there, paused. h in picture heights, or in floors with floors: n.)
-    place(v) { if (v.floors) v = { ...v, h: minH * v.floors }; Object.assign(view, v); paused = true; restHolding = false; restWaiting = false; frames = 0; still = 0; prevView = null; stopRefine(); refMix = 0; return { ...view, minH }; },
+    place(v) { if (v.floors) v = { ...v, h: minH * v.floors }; Object.assign(view, v); paused = true; restHolding = false; restWaiting = false; frames = 0; still = 0; prevView = null; stopRefine(); refMix = 0; if (PYR) pyrReset(); return { ...view, minH }; },
     // The iterations pearl: down a step (up, with Shift or a right click), round again past the
     // ends; 'half' halves it (to ITER_MIN at the least), 'full' puts it back. (From a halving, off
     // the steps, a step goes to the next one along.)
@@ -1685,7 +1870,7 @@ void main() {
       else if (dir < 0) iterCap = ITER_STEPS.find(v => v < iterCap - 1e-9) ?? ITER_STEPS[0];   // (the list runs most to fewest)
       else iterCap = [...ITER_STEPS].reverse().find(v => v > iterCap + 1e-9) ?? ITER_STEPS[ITER_STEPS.length - 1];
       // (Begun again from here: no history or refinement from the old count.)
-      frames = 0; still = 0; prevView = null; stopRefine(); refMix = 0;
+      frames = 0; still = 0; prevView = null; stopRefine(); refMix = 0; if (PYR) pyrReset();
       const pct = (iterCap >= 0.1 ? Math.round(iterCap * 100) : +(iterCap * 100).toFixed(1)) + '%';
       const el = document.getElementById('iters-pearl');
       if (el) { el.querySelector('.glyph').textContent = pct; el.title = el.title.replace(/^Iterations: [^ ]+/, 'Iterations: ' + pct); }
@@ -1693,7 +1878,7 @@ void main() {
       return iterCap;
     },
     togglePause() { paused = !paused; if (paused) loadNext(); restHolding = false; restWaiting = false; endRest = false; if (ended) { ended = false; leaving = false; fadeDir = 1; } if (!paused) { steerT = 0; easeFor = 1.2; holdUntil = -1e9; settleAt = null; movedT = 0; } return paused; },
-    state: () => ({ iterCap, heavyCost, gpuRate, fitting: order.filter(fits).length, of: order.length, endRest, ended, restWhy, restRate, rest: restHolding ? (restWaiting ? 'settling' : 'ending') : '', restFor: restHolding ? +(performance.now() / 1000 - restAt).toFixed(1) : 0, fade, leaving, step, scale: steps()[step][0], still, refining, refN, refMix, bands, bandMs, frameInt, refDuty, refScale: refScaleNow(), acc: acc && acc.w + "x" + acc.h, frames, h: view.h, a: view.a, x: view.x, y: view.y, looking, minH, refAng, refAngGo, refCap, fovK, canvas: canvas.width + "x" + canvas.height, refA: refView ? refView.a : null, picRho, edgeMiss: { ...edgeMiss }, moonFresh, rateKnown }),
+    state: () => ({ iterCap, heavyCost, gpuRate, fitting: order.filter(fits).length, of: order.length, endRest, ended, restWhy, restRate, rest: restHolding ? (restWaiting ? 'settling' : 'ending') : '', restFor: restHolding ? +(performance.now() / 1000 - restAt).toFixed(1) : 0, fade, leaving, step, scale: steps()[step][0], still, refining, refN, refMix, bands, bandMs, frameInt, refDuty, refScale: refScaleNow(), acc: acc && acc.w + "x" + acc.h, frames, h: view.h, a: view.a, x: view.x, y: view.y, looking, minH, refAng, refAngGo, refCap, fovK, levels: levels.map(l => +pyrQ(l).toFixed(2) + ':' + l.n), canvas: canvas.width + "x" + canvas.height, refA: refView ? refView.a : null, picRho, edgeMiss: { ...edgeMiss }, moonFresh, rateKnown }),
   };
 
   // The GPU lost (a draw that ran too long gets the GPU reset, Chrome showing a white canvas with a
