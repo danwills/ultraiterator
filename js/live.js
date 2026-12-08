@@ -245,12 +245,13 @@ void main() {
 
   // Its randomness is seeded from the world's clock (UTC), so every copy of the page open at once
   // shows the same (Dan: "all instances in the world will get the same seed at the same time"):
-  // the order's shuffled once a UTC day, it starts on the one for this SLOT of the day and goes on
-  // in that order, and each fractal's dive (its steering's picks, rests and turn) is seeded by the
-  // day and the fractal. They drift apart from there with each machine's speed (its rests last as
-  // long as it takes to refine), but each fractal's dive begins the same everywhere.
-  const FIRST_GLSL_MAX = 10000;   // bytes: the page's first fractal's shader at most (17 of 63)
-  const SLOT = 120;            // seconds of the day a fractal, for where it starts
+  // the order's shuffled once a UTC day and each fractal's dive (its steering's picks, rests and
+  // turn) is seeded by the day and the fractal. They drift apart from there with each machine's
+  // speed (its rests last as long as it takes to refine), but each fractal's dive begins the same
+  // everywhere. Where in the order it starts is a page's own pick, though (Dan, 2026-12-08: it
+  // always started on the same one; it had been this SLOT of the day's, the first light one on).
+  const FIRST_GLSL_MAX = 12000;   // bytes: the page's first fractal's shader at most (24 of 63; was 10000, 17, but only 4 of those were cheap)
+  const NOT_FIRST = new Set(['d9f127aedf44']);   // never the first (halleyPizza: Dan, "not my favourite"; it plays in turn)
   const DAY = Math.floor(Date.now() / 864e5);
   function seeded(n) {   // mulberry32
     let a = n >>> 0;
@@ -1725,14 +1726,13 @@ void main() {
     ]);
     order = picks.slice().sort((a, b) => a.id < b.id ? -1 : 1);   // (the same start everywhere, whatever picks.json's order)
     for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
-    const slot = Math.floor((Date.now() % 864e5) / 1000 / SLOT) % order.length;
-    order = order.slice(slot).concat(order.slice(0, slot));
-    // ...starting on the first from there with a small shader: the page's first compile stalls
-    // its GPU (0.2-4 s, by the shader's size), as the page itself is loading. (Picked from the
-    // shared order, so everyone opening it at once still starts on the same one.)
-    // (And a cheap one to draw, CHEAP_COST, unless this browser's shown it can do more.)
-    let light = order.findIndex(p => (p.glsl || 0) < FIRST_GLSL_MAX && costOf(p) <= provenCost);
-    if (light < 0) light = order.findIndex(p => (p.glsl || 0) < FIRST_GLSL_MAX);
+    // It starts on one picked at random from those with a small shader (the page's first compile
+    // stalls its GPU, 0.2-4 s by the shader's size, as the page itself is loading) and cheap to
+    // draw (CHEAP_COST, unless this browser's shown it can do more), going on in the order from there.
+    const lightOnes = f => order.map((p, i) => f(p) ? i : -1).filter(i => i >= 0);
+    let lights = lightOnes(p => (p.glsl || 0) < FIRST_GLSL_MAX && costOf(p) <= provenCost && !NOT_FIRST.has(p.id));
+    if (!lights.length) lights = lightOnes(p => (p.glsl || 0) < FIRST_GLSL_MAX && !NOT_FIRST.has(p.id));
+    const light = lights.length ? lights[Math.floor(Math.random() * lights.length)] : 0;
     if (light > 0) order = order.slice(light).concat(order.slice(0, light));
     // ?pick=<id or the start of its name>: start with that one.
     const want = (wanted || new URLSearchParams(location.search).get('pick') || '').toLowerCase();
