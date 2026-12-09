@@ -1780,8 +1780,9 @@ void main() {
     if (fade > 0.15 && fadeDir > 0 && waitEl && waitEl.classList.contains('on')) waitWords(false);
     if (leaving && fade <= 0 && !starting) {   // (once: begin's still loading the next for a while)
       // (A picked one's next pearl: another picked at random, which stays too, not back to cycling.)
-      const i = pickedNext !== null ? pickedNext : nextFitting(at);
-      chosen = pickedNext !== null; pickedNext = null;
+      // (Picked, it never moves on by itself: anything else that faded it out begins it again.)
+      const i = pickedNext !== null ? pickedNext : chosen ? at : nextFitting(at);
+      pickedNext = null;
       if (chosen && document.body.classList.contains('theatre') && order[i]) history.replaceState({ ui: 'theatre', id: order[i].id }, '', '#live-' + order[i].id);
       begin(i);
       return;
@@ -1941,17 +1942,25 @@ void main() {
       }
       leaving = true; fadeDir = -1; holdUntil = -1e9; settleAt = null; restHolding = false; restWaiting = false; },
     // Straight to that one (the gallery's full-tab view), from its start.
-    show(id) {
+    // pick: from the gallery or a link, it stays and explores (chosen); false for the fullscreen
+    // pearl, which only fills the screen with what's on.
+    show(id, pick = true) {
       wanted = id;
       // The GPU back after a loss (webglcontextrestored): everything made on it is gone, so the
       // page starts again, straight into this one (js/theatre.js opens #live-<id>).
       if (glRestored) { history.replaceState(null, '', location.pathname + location.search + '#live-' + id); location.reload(); return; }
       if (!order.length) return;   // (still loading: it starts with it)
       const i = order.findIndex(p => p.id === id);
-      if (i >= 0 && !(cur && cur.pick.id === id)) {
+      // The one that's on already (Dan clicked it and it moved on: nothing had been done, so it
+      // wasn't picked): picked now, and if it was fading out, back in.
+      if (i >= 0 && cur && cur.pick.id === id) {
+        if (pick) { chosen = true; pickedNext = null; if (leaving && !starting) { leaving = false; fadeDir = 1; ended = false; } }
+        return;
+      }
+      if (i >= 0) {
         // Black at once, not the one before while this one compiles (Dan); it fades in from there.
         if (cur) blackOut();
-        chosen = true;
+        chosen = pick;
         if (starting) queued = i; else begin(i);
       }
     },

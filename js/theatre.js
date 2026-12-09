@@ -7,12 +7,12 @@
   const canvas = document.getElementById('live');
   let scrollBefore = 0;
 
-  function enter(id) {
+  function enter(id, pick = true) {
     if (!document.body.classList.contains('theatre')) scrollBefore = window.scrollY;
     document.body.classList.add('theatre');
     document.body.classList.remove('bare');
     window.scrollTo(0, 0);
-    if (window.UILive) UILive.show(id);
+    if (window.UILive) UILive.show(id, pick);
   }
   function leave() {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -37,14 +37,14 @@
       if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
       if (viaFull && document.body.classList.contains('theatre')) { viaFull = false; history.back(); return; }   // (no Fullscreen API: the tab's view only)
       const id = window.UILive && UILive.current();
-      if (!document.body.classList.contains('theatre') && id) { UITheatre.open(id); viaFull = true; }
+      if (!document.body.classList.contains('theatre') && id) { UITheatre.open(id, false); viaFull = true; }   // (not a pick: what's on, fullscreen)
       const el = document.documentElement;
       if (el.requestFullscreen) el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
       if (!el.requestFullscreen) document.body.classList.toggle('fullscreen', viaFull);
     },
-    open(id) {
+    open(id, pick = true) {
       history.pushState({ ui: 'theatre', id }, '', '#live-' + id);
-      enter(id);
+      enter(id, pick);
     },
     bare() {
       history.pushState({ ui: 'bare', id: history.state && history.state.id }, '', location.hash);
