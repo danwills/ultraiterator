@@ -347,10 +347,14 @@ void main() {
   const hashStr = str => { let h = 2166136261; for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619); return h >>> 0; };
   let rand = seeded(DAY);
   const ZOOM_RATE = 0.6;       // octaves a second (quicker since the rests show it sharp; was 0.085, 0.13, 0.2, 0.3)
-  const TURN_MAX = 0.035;      // the most it turns, radians a second (~2°; ~1.4° a second on average; was 0.015, 0.025)
+  // The most it turns, radians a second: ~4.6°, ~2.4° a second on average, under 0.8° only a tenth
+  // of the time (Dan, 2026-12-09: more rotation, "just enough to show that it can rotate"; the
+  // rests had doubled it, and without them it was under 1° a second, often nearly none). Was 0.035.
+  const TURN_MAX = 0.08;
   let turnT = 0, turnPh = 0, turnSteer = 0;   // (turnSteer: s since a start or a touch)
-  // Its rate, radians a second, at turn time t: a low, signed noise (two slow sines).
-  const turnRate = (t, ease) => TURN_MAX * ease * (0.6 * Math.sin(0.043 * t + turnPh) + 0.4 * Math.sin(0.0187 * t + 2.1 * turnPh));
+  // Its rate, radians a second, at turn time t: a low, signed noise (two slow sines), the first
+  // squared off (tanh) so it spends little time near none, still easing from one way to the other.
+  const turnRate = (t, ease) => TURN_MAX * ease * (0.6 * Math.tanh(3 * Math.sin(0.043 * t + turnPh)) + 0.4 * Math.sin(0.0187 * t + 2.1 * turnPh));
   const DRIFT_MAX = 0.09;      // the most it drifts sideways, in screen heights a second (was 0.045, 0.07)
   const RETARGET = 3;          // seconds between looks for detail (was 4.5)
   const PROBE = 40;            // the look's size, px square
