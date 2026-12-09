@@ -392,6 +392,12 @@ void main() {
   const REST_LEAD = 5;         // seconds of moving the pause pearl shows a rest coming (and then its settling)
   // A word under the pause pearl as a rest begins and ends.
   const sayEl = document.getElementById('live-say'), SAY_FOR = 3.5;
+  // "compiling and initialising…" while the canvas is black waiting on a fractal (Dan, on his phone
+  // on a bus: a long black with no sign anything was happening). After WAIT_WORDS s, so a quick
+  // change doesn't flash it; off as the fractal fades in.
+  const waitEl = document.getElementById('live-wait'), WAIT_WORDS = 0.5;
+  let waitWordsT = 0;
+  const waitWords = on => { clearTimeout(waitWordsT); if (waitEl) waitEl.classList.toggle('on', on); };
   let sayTimer = 0, restHolding = false, endRest = false, ended = false;   // (endRest: this rest's the depth's end; ended: done, fading out still)
   function say(text) {
     if (!sayEl) return;
@@ -757,6 +763,8 @@ void main() {
     // A slow compile (a shader not ready yet, ~10 s for some): its 2k render shows meanwhile, not
     // black, and the live one cross-fades in over it once it's ready.
     const first = !begun; begun = true;   // (the page's very first: its render shows straight away, the GPU's busiest then)
+    const askedAt = performance.now();
+    clearTimeout(waitWordsT); waitWordsT = setTimeout(() => waitWords(true), WAIT_WORDS * 1000);
     const waitT = setTimeout(() => {
       if (!starting) return;
       if (poster) { poster.style.backgroundImage = 'url(live/' + pick.id + '.webp)'; poster.classList.remove('gone'); }
@@ -764,12 +772,22 @@ void main() {
     }, WAIT_SHOW * 1000);
     let next;
     try { next = await load(pick); }
-    catch (e) { starting = false; clearTimeout(waitT); loadFailed(pick, e); return; }
+    catch (e) { starting = false; clearTimeout(waitT); waitWords(false); loadFailed(pick, e); return; }
     loadFails = 0; compileFails = 0;
+    if (!next.warmed && queued === null) {
+      // (A phone's driver holds the page through this draw, its compile's real end, ~1.5-3 s on
+      // Dan's S22: the words go up first, and a frame's drawn with them, so they show meanwhile.
+      // Still starting meanwhile, so the frames don't begin another.)
+      if (!HI_OK || performance.now() - askedAt > WAIT_WORDS * 1000) {
+        waitWords(true);
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      }
+      warm(next.prog); next.warmed = true;   // (in the black: see warm)
+    }
+    clearTimeout(waitWordsT);   // (up already, they go as it fades in: frame)
     starting = false;
     clearTimeout(waitT);
     if (queued !== null) { const q = queued; queued = null; begin(q); return; }
-    if (!next.warmed) { warm(next.prog); next.warmed = true; }   // (in the black: see warm)
     cur = next; beganAt = performance.now() / 1000; fullAt = 0; looking = false; refCap = 1e9; fovK = 1; preloaded = false; explore = null; visited = []; proved = false; cheapNext = false;
     if (PIN_STEP === null) { step = startStep(pick); ceiling = 99; frameTimes = []; }
     showName(pick);
@@ -1442,7 +1460,7 @@ void main() {
 
   // Too slow even at its lowest: show the fractal's own render, sharp, instead.
   function giveUp() {
-    cur = null;
+    cur = null; waitWords(false);
     document.body.classList.add('no-live');
     // (the one it's on now: after a lost GPU every pick came here, and the poster stayed on the
     // first one's render whichever was picked, Dan)
@@ -1749,6 +1767,7 @@ void main() {
     // Fading in only once the blend has a few frames (or the refinement is under way): the very
     // first frames are single noisy samples.
     if (fadeDir < 0 || frames >= READY_FRAMES || refining || now - beganAt > 1) fade = Math.min(1, Math.max(0, fade + fadeDir * dt / FADE));
+    if (fade > 0.15 && fadeDir > 0 && waitEl && waitEl.classList.contains('on')) waitWords(false);
     if (leaving && fade <= 0 && !starting) {   // (once: begin's still loading the next for a while)
       // (A picked one's next pearl: another picked at random, which stays too, not back to cycling.)
       const i = pickedNext !== null ? pickedNext : nextFitting(at);
