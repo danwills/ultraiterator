@@ -397,7 +397,16 @@ void main() {
   // change doesn't flash it; off as the fractal fades in.
   const waitEl = document.getElementById('live-wait'), WAIT_WORDS = 0.5;
   let waitWordsT = 0;
-  const waitWords = on => { clearTimeout(waitWordsT); if (waitEl) waitEl.classList.toggle('on', on); };
+  // Placed halfway between the pearls' row and the title, from where they are (at a fixed 42% it
+  // was behind the title on Dan's phone); in the middle where the title's not shown (full-tab).
+  function placeWaitWords() {
+    const hero = waitEl.parentElement.getBoundingClientRect();
+    const pearls = document.querySelector('.hero-controls'), title = document.querySelector('.hero-text h1');
+    const pr = pearls && pearls.getBoundingClientRect(), tr = title && title.getBoundingClientRect();
+    const y = pr && tr && tr.height > 0 && tr.top > pr.bottom ? (pr.bottom + tr.top) / 2 - hero.top : hero.height / 2;
+    waitEl.style.top = y + 'px';
+  }
+  const waitWords = on => { clearTimeout(waitWordsT); if (!waitEl) return; if (on) placeWaitWords(); waitEl.classList.toggle('on', on); };
   let sayTimer = 0, restHolding = false, endRest = false, ended = false;   // (endRest: this rest's the depth's end; ended: done, fading out still)
   function say(text) {
     if (!sayEl) return;

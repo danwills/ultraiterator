@@ -62,7 +62,8 @@ body.no-live .hero-controls { display: none; }
 /* While the next fractal's shader compiles (the canvas black): its words, pulsing. The pulse is a
    CSS animation of opacity, which the browser keeps running while a phone's driver holds the page
    to finish the compile (js/live.js warm). */
-.live-wait { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 3; pointer-events: none;
+.live-wait { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);   /* (top: set by js/live.js, between the pearls and the title) */
+  z-index: 3; pointer-events: none;
   font-size: .85rem; font-weight: 300; letter-spacing: .06em; color: rgba(240,233,222,.85); text-shadow: 0 1px 8px #000;
   white-space: nowrap; opacity: 0; transition: opacity .6s ease; }
 .live-wait::after { content: '…'; }
