@@ -264,7 +264,10 @@ vec2 uiTurn(vec2 r, vec2 p) { return vec2(r.x * p.x - r.y * p.y, r.y * p.x + r.x
 vec4 tf(sampler2D s, ivec2 p, ivec2 hi) { return texelFetch(s, clamp(p, ivec2(0), hi), 0); }
 // Level i at plane point o: (its average, its weight); n gets its samples a screen pixel. Its
 // weight is those samples (so a new finer level comes in as its samples mount, not at once: it
-// had flickered in), less once its texels are past a screen pixel (it's blurrier than that).
+// had flickered in), eased in further till N_RAMP of them (with only a few, thin bright detail
+// sparkled as each sample moved its average: Dan, on 626074bffdaf), and less once its texels are
+// past a screen pixel (it's blurrier than that).
+const float N_RAMP = 48.0;
 vec4 lev(sampler2D s, int i, vec2 o, out float n) {
     n = 0.0;
     vec2 q = uiTurn(uLRot[i] * vec2(1.0, -1.0), o - uLF[i].xy) / uLF[i].z + 0.5 * uLRes[i];
@@ -279,7 +282,7 @@ vec4 lev(sampler2D s, int i, vec2 o, out float n) {
     vec4 a = mix(mix(tf(s, b, hi), tf(s, b + ivec2(1, 0), hi), t.x), mix(tf(s, b + ivec2(0, 1), hi), tf(s, b + ivec2(1, 1), hi), t.x), t.y);
     if (a.a <= 0.0) return vec4(0.0);
     n = a.a / (k * k);
-    return vec4(a.rgb / a.a, edge * n / max(1.0, k * k));
+    return vec4(a.rgb / a.a, edge * n * smoothstep(0.0, N_RAMP, n) / max(1.0, k * k));
 }
 vec4 colAt(vec2 f) {
     vec2 o = uView.xy + uiTurn(uRot, (f - 0.5 * uRes) * (uView.z / uRes.y));
@@ -294,7 +297,7 @@ vec4 colAt(vec2 f) {
 void main() {
     vec2 f = gl_FragCoord.xy;
     vec4 c = colAt(f);
-    float k = uSharp * smoothstep(4.0, 32.0, c.a);
+    float k = uSharp * smoothstep(16.0, 64.0, c.a);   // (later than the refinement's 4-32: it lifted the first samples' specks)
     vec3 col = c.rgb;
     if (k > 0.0) {
         vec3 nb = (colAt(f + vec2(1.0, 0.0)).rgb + colAt(f - vec2(1.0, 0.0)).rgb + colAt(f + vec2(0.0, 1.0)).rgb + colAt(f - vec2(0.0, 1.0)).rgb) * 0.25;
