@@ -59,15 +59,17 @@ body.no-live .hero-controls { display: none; }
 .live-say { position: absolute; top: calc(100% + .4rem); right: 0; white-space: nowrap; font-size: .72rem; font-weight: 300; letter-spacing: .02em;
   color: rgba(240,233,222,.9); text-shadow: 0 1px 6px #000, 0 0 10px rgba(0,0,0,.8); pointer-events: none; opacity: 0; transition: opacity .8s ease; }
 .live-say.on { opacity: 1; }
-/* While the next fractal's shader compiles (the canvas black): its words, pulsing. The pulse is a
-   CSS animation of opacity, which the browser keeps running while a phone's driver holds the page
-   to finish the compile (js/live.js warm). */
+/* While the next fractal's shader compiles (the canvas black): its words, pulsing, after 3 s of
+   black (Dan: on wifi it's quick enough not to need them; on a bus it isn't). On from the black's
+   start, the 3 s is the fade-in's delay: CSS keeps time, and pulses, while a phone's driver holds
+   the page to finish the compile (js/live.js warm), when a script's timer couldn't fire. */
 .live-wait { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);   /* (top: set by js/live.js, between the pearls and the title) */
   z-index: 3; pointer-events: none;
   font-size: .85rem; font-weight: 300; letter-spacing: .06em; color: rgba(240,233,222,.85); text-shadow: 0 1px 8px #000;
   white-space: nowrap; opacity: 0; transition: opacity .6s ease; }
-.live-wait::after { content: '…'; }
-.live-wait.on { opacity: 1; animation: live-wait-pulse 1.6s ease-in-out infinite; }
+.live-wait span::after { content: '…'; }
+.live-wait span { display: inline-block; animation: live-wait-pulse 1.6s ease-in-out infinite; }
+.live-wait.on { opacity: 1; transition: opacity .6s ease 3s; }
 @keyframes live-wait-pulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 .hero-controls button .glyph { text-shadow: 0 1px 4px rgba(0,0,0,.8); }
 .hero-controls button .die { width: 24px; height: 24px; display: block; margin: auto; filter: drop-shadow(0 1px 3px rgba(0,0,0,.8)); }

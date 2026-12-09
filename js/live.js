@@ -393,10 +393,9 @@ void main() {
   // A word under the pause pearl as a rest begins and ends.
   const sayEl = document.getElementById('live-say'), SAY_FOR = 3.5;
   // "compiling and initialising…" while the canvas is black waiting on a fractal (Dan, on his phone
-  // on a bus: a long black with no sign anything was happening). After WAIT_WORDS s, so a quick
-  // change doesn't flash it; off as the fractal fades in.
-  const waitEl = document.getElementById('live-wait'), WAIT_WORDS = 0.5;
-  let waitWordsT = 0;
+  // on a bus: a long black with no sign anything was happening). On as the black begins, but they
+  // only show after 3 s of it (home.css's transition delay), and go as the fractal fades in.
+  const waitEl = document.getElementById('live-wait');
   // Placed halfway between the pearls' row and the title, from where they are (at a fixed 42% it
   // was behind the title on Dan's phone); in the middle where the title's not shown (full-tab).
   function placeWaitWords() {
@@ -406,7 +405,7 @@ void main() {
     const y = pr && tr && tr.height > 0 && tr.top > pr.bottom ? (pr.bottom + tr.top) / 2 - hero.top : hero.height / 2;
     waitEl.style.top = y + 'px';
   }
-  const waitWords = on => { clearTimeout(waitWordsT); if (!waitEl) return; if (on) placeWaitWords(); waitEl.classList.toggle('on', on); };
+  const waitWords = on => { if (!waitEl) return; if (on) placeWaitWords(); waitEl.classList.toggle('on', on); };
   let sayTimer = 0, restHolding = false, endRest = false, ended = false;   // (endRest: this rest's the depth's end; ended: done, fading out still)
   function say(text) {
     if (!sayEl) return;
@@ -772,8 +771,7 @@ void main() {
     // A slow compile (a shader not ready yet, ~10 s for some): its 2k render shows meanwhile, not
     // black, and the live one cross-fades in over it once it's ready.
     const first = !begun; begun = true;   // (the page's very first: its render shows straight away, the GPU's busiest then)
-    const askedAt = performance.now();
-    clearTimeout(waitWordsT); waitWordsT = setTimeout(() => waitWords(true), WAIT_WORDS * 1000);
+    waitWords(true);
     const waitT = setTimeout(() => {
       if (!starting) return;
       if (poster) { poster.style.backgroundImage = 'url(live/' + pick.id + '.webp)'; poster.classList.remove('gone'); }
@@ -785,15 +783,11 @@ void main() {
     loadFails = 0; compileFails = 0;
     if (!next.warmed && queued === null) {
       // (A phone's driver holds the page through this draw, its compile's real end, ~1.5-3 s on
-      // Dan's S22: the words go up first, and a frame's drawn with them, so they show meanwhile.
-      // Still starting meanwhile, so the frames don't begin another.)
-      if (!HI_OK || performance.now() - askedAt > WAIT_WORDS * 1000) {
-        waitWords(true);
-        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      }
+      // Dan's S22: a frame's drawn first with the words on, so their delayed fade-in is under way
+      // meanwhile. Still starting meanwhile, so the frames don't begin another.)
+      if (!HI_OK) await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
       warm(next.prog); next.warmed = true;   // (in the black: see warm)
     }
-    clearTimeout(waitWordsT);   // (up already, they go as it fades in: frame)
     starting = false;
     clearTimeout(waitT);
     if (queued !== null) { const q = queued; queued = null; begin(q); return; }
