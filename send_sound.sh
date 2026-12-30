@@ -76,8 +76,9 @@ speakers=$(pactl get-default-sink)
 idx=$(pactl list short sinks | awk -v n="$speakers" '$2 == n {print $1}')
 moved=$(pactl list short sink-inputs | awk -v s="$idx" '$2 == s {print $1}')
 null=$(pactl load-module module-null-sink sink_name=net_sound sink_properties=device.description=net_sound)
-# (sink_dont_move: PulseEffects pulls new streams into its own input, which made a loop of it, and silence.)
-loop=$(pactl load-module module-loopback source=net_sound.monitor sink="$speakers" sink_dont_move=true latency_msec="$delay")
+# (sink_dont_move: PulseEffects pulls new streams into its own input, which made a loop of it, and silence.
+# adjust_time 2: its latency is put right every 2 s, not 10, as it wandered ~410-500 ms of 600 between.)
+loop=$(pactl load-module module-loopback source=net_sound.monitor sink="$speakers" sink_dont_move=true latency_msec="$delay" adjust_time=2)
 # The loopback stutters for a moment while it settles on its latency, so its
 # stream starts silent and fades in once it has (the phone gets the sound from the start either way).
 lin=$(pactl list sink-inputs | awk -v m="$loop" '/^Sink Input #/ {i = substr($3, 2)} /Owner Module:/ && $3 == m {print i}')
