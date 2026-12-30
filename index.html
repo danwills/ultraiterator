@@ -103,6 +103,8 @@
   <p>The fractals download as you watch, and the app keeps up to 4 GB of them, so ones you've already seen play offline.</p>
   <h3>Does it record me?</h3>
   <p>No. So the fractals can move to sound, it can listen to the microphone or to what your phone is playing. The sound is turned into a few loudness numbers on the phone, and it's never recorded or sent anywhere. There are no accounts, ads or tracking. See the <a href="privacy/">privacy policy</a>.</p>
+  <h3>Can it follow music playing on my computer?</h3>
+  <p>Yes, over wifi. On the phone, pick Audio › Listen to Audio › Network. On Linux, <a href="send_sound.sh" download>send_sound.sh</a> sends whatever the computer is playing (it needs ffmpeg, and PulseAudio or PipeWire). Run it with no address and it finds the phone. <code>--delay 150</code> also holds the computer's speakers back 150 ms, so the sound and the visuals line up. On Windows, Voicemeeter's VBAN works: send to the address the app's Audio › Status shows, port 6980.</p>
   <h3>What's the difference between the two editions?</h3>
   <p>The Demo has a hand-picked tenth of the library. The full app has all of it, plus deep zooms into the 16k renders, your own music folder, and every feature.</p>
 </section>
